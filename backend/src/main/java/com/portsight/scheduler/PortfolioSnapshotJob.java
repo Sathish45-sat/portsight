@@ -47,13 +47,13 @@ public class PortfolioSnapshotJob {
     }
 
     /**
-     * Runs every midnight (00:00:00) server time.
+     * Runs every midnight (00:00:00) server time to snapshot the day just closed.
      */
     @Scheduled(cron = "0 0 0 * * *")
     public void generateDailySnapshots() {
-        LocalDate today = LocalDate.now();
-        log.info("Starting daily portfolio snapshot generation for date: {}", today);
-        generateSnapshotsForDate(today);
+        LocalDate closedDate = LocalDate.now().minusDays(1);
+        log.info("Starting daily portfolio snapshot generation for closed date: {}", closedDate);
+        generateSnapshotsForDate(closedDate);
         log.info("Completed daily portfolio snapshot generation.");
     }
 

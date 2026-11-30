@@ -41,6 +41,13 @@ public class TransactionService {
 
     @Transactional
     public TransactionResponse recordTransaction(Long assetId, String userEmail, TransactionRequest request) {
+        if (request.getQuantity() == null || request.getQuantity().compareTo(BigDecimal.ZERO) <= 0) {
+            throw new IllegalArgumentException("Transaction quantity must be greater than zero");
+        }
+        if (request.getPricePerUnit() == null || request.getPricePerUnit().compareTo(BigDecimal.ZERO) <= 0) {
+            throw new IllegalArgumentException("Transaction price per unit must be greater than zero");
+        }
+
         User user = getUserByEmail(userEmail);
 
         // Enforce ownership: asset must belong to a portfolio owned by this user

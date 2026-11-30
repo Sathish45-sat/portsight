@@ -260,4 +260,60 @@ class AnalyticsEngineTest {
         AssetPerformanceResponse largest = performanceEngine.findLargestHolding(assets);
         assertEquals("AAPL", largest.getSymbol(), "AAPL is largest holding (10,500 vs 5,000)");
     }
+
+    @Test
+    @DisplayName("Regression: BUY 10@100, SELL 5@120, then BUY 10@200 -> realizedProfit remains +100.00")
+    void testRealizedProfitRegression_subsequentBuyDoesNotCorruptPriorSale() {
+        Asset asset1 = Asset.builder().id(1L).symbol("INFY").build();
+        Asset asset2 = Asset.builder().id(2L).symbol("TCS").build();
+
+        LocalDateTime baseTime = LocalDateTime.of(2026, 10, 1, 10, 0);
+
+        Transaction buy1 = Transaction.builder()
+                .asset(asset1)
+                .transactionType(TransactionType.BUY)
+                .quantity(new BigDecimal("10"))
+                .pricePerUnit(new BigDecimal("100.00"))
+                .transactionDate(baseTime)
+                .build();
+
+        // Interleaved buy on a second asset at a much higher price (fails if ProfitEngine doesn't group by asset)
+        Transaction otherAssetBuy = Transaction.builder()
+                .asset(asset2)
+                .transactionType(TransactionType.BUY)
+                .quantity(new BigDecimal("10"))
+                .pricePerUnit(new BigDecimal("500.00"))
+                .transactionDate(baseTime.plusHours(1))
+                .build();
+
+        Transaction sell1 = Transaction.builder()
+                .asset(asset1)
+                .transactionType(TransactionType.SELL)
+                .quantity(new BigDecimal("5"))
+                .pricePerUnit(new BigDecimal("120.00"))
+                .transactionDate(baseTime.plusHours(2))
+                .build();
+
+        // Subsequent buy raises final avgBuyPrice of asset1 to 166.67,
+        // which must NOT retroactively reduce realized profit from sell1 (5 * (120 - 100) = +100)
+        Transaction buy2 = Transaction.builder()
+                .asset(asset1)
+                .transactionType(TransactionType.BUY)
+                .quantity(new BigDecimal("10"))
+                .pricePerUnit(new BigDecimal("200.00"))
+                .transactionDate(baseTime.plusHours(3))
+                .build();
+
+        BigDecimal singleAssetAvgBuy = costStrategy.calculateAverageBuyPrice(List.of(buy1, sell1, buy2));
+        assertEquals(0, singleAssetAvgBuy.compareTo(new BigDecimal("166.67")),
+                "Final avgBuyPrice after subsequent BUY should be 166.67");
+
+        BigDecimal singleAssetRealized = costStrategy.calculateRealizedProfit(List.of(buy1, sell1, buy2));
+        assertEquals(0, singleAssetRealized.compareTo(new BigDecimal("100.00")),
+                "Realized profit must stay +100.00 regardless of later BUY at 200");
+
+        BigDecimal engineRealized = profitEngine.calculateRealizedProfit(List.of(buy1, otherAssetBuy, sell1, buy2));
+        assertEquals(0, engineRealized.compareTo(new BigDecimal("100.00")),
+                "ProfitEngine must isolate per-asset cost basis and return +100.00");
+    }
 }

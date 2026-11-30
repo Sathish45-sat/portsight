@@ -1,0 +1,17 @@
+spring:
+  datasource:
+    url: jdbc:h2:mem:portsight_test;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;DEFAULT_NULL_ORDERING=HIGH;DB_CLOSE_DELAY=-1
+    driver-class-name: org.h2.Driver
+    username: sa
+    password:
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    show-sql: false
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+
+jwt:
+  secret: VGVzdFNlY3JldEtleUZvclBvcnRTaWdodEludGVncmF0aW9uVGVzdHMxMjM0NTY3ODkw
+  expiration-ms: 86400000

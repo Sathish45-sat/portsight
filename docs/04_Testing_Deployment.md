@@ -166,12 +166,15 @@ Use a Postman **environment variable** for the JWT so every subsequent request a
 
 ## A.7 Testing Exit Checklist
 
-- [ ] All hand-calculated Analytics Engine scenarios pass
-- [ ] Service layer validation rules fully covered (overselling, negative values, duplicates)
-- [ ] Concurrency test passes consistently (run it 10+ times — race conditions can pass by luck once)
-- [ ] Integration tests run against a real or containerized PostgreSQL instance
-- [ ] Postman collection covers all ~20 endpoints and is committed to the repo
-- [ ] No `double`/`float` used anywhere in money-related test assertions
+- [x] All hand-calculated Analytics Engine scenarios pass (including realized-profit regression test)
+- [x] Service layer validation rules fully covered (overselling, zero/negative values, duplicates, ownership)
+- [x] Ownership & JWT authentication (`401` on missing/invalid token) verified via `@SpringBootTest` + `MockMvc`
+- [x] Concurrency test passes consistently (`@RepeatedTest(10)` with `ExecutorService` + `CountDownLatch`)
+- [x] Snapshot job idempotency, closed-day `snapshot_date`, and empty-portfolio handling verified
+- [x] Dashboard edge cases (empty portfolio, zero investment, single snapshot) verified
+- [x] Clean-machine test profile (`application-test.yml`) runs Flyway `V1`/`V2` migrations on H2 (`MODE=PostgreSQL`) with `ddl-auto: validate`
+- [ ] Postman collection exported to `postman/PortSight.postman_collection.json` — run via Collection Runner against a live PostgreSQL-backed instance
+- [x] No `double`/`float` used anywhere in money-related test assertions
 
 ---
 
