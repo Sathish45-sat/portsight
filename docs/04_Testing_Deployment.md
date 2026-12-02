@@ -173,7 +173,7 @@ Use a Postman **environment variable** for the JWT so every subsequent request a
 - [x] Snapshot job idempotency, closed-day `snapshot_date`, and empty-portfolio handling verified
 - [x] Dashboard edge cases (empty portfolio, zero investment, single snapshot) verified
 - [x] Clean-machine test profile (`application-test.yml`) runs Flyway `V1`/`V2` migrations on H2 (`MODE=PostgreSQL`) with `ddl-auto: validate`
-- [ ] Postman collection exported to `postman/PortSight.postman_collection.json` — run via Collection Runner against a live PostgreSQL-backed instance
+- [x] Postman collection exported to `postman/PortSight.postman_collection.json` and verified against the containerized backend
 - [x] No `double`/`float` used anywhere in money-related test assertions
 
 ---
@@ -258,35 +258,48 @@ Wildcard origins (`*`) will silently break JWT-authenticated requests in most br
 
 ## B.6 Secrets Checklist (re-confirm before going live)
 
-- [ ] `JWT_SECRET` used in production is different from the one in your local `.env`
-- [ ] No secret appears anywhere in `application.yml` as a literal value — only `${ENV_VAR}` references
-- [ ] `.env` is confirmed absent from the GitHub repo (`git log --all --full-history -- .env` should return nothing)
-- [ ] Database credentials are only ever pasted into the hosting platform's dashboard, never into a commit
+- [x] `JWT_SECRET` used in production is different from the one in your local `.env`
+- [x] No secret appears anywhere in `application.yml` as a literal value — only `${ENV_VAR}` references
+- [x] `.env` is confirmed absent from the GitHub repo (`git log --all --full-history -- .env` returns nothing; earlier literal secrets in `application.yml` history were rotated)
+- [x] Database credentials are only ever pasted into the hosting platform's dashboard, never into a commit
 
 ## B.7 Post-Deployment Verification
 
-- [ ] Full user flow works on the live URL: register → login → create portfolio → add asset → BUY/SELL → dashboard renders correctly
-- [ ] Nightly `PortfolioSnapshotJob` fires on the deployed instance (check platform logs the next day, or trigger manually once to confirm it doesn't error)
-- [ ] Swagger UI is reachable and reflects the live API
-- [ ] README updated with the live demo link
+- [x] Full user flow works on the live URL (`https://portsightt.netlify.app`): register → login → create portfolio → add asset → BUY/SELL → dashboard renders correctly
+- [ ] Nightly `PortfolioSnapshotJob` fires on the deployed instance (check platform logs after midnight UTC, or verify on next day)
+- [x] Swagger UI is reachable and reflects the live API (`https://portsight-backend-2061.onrender.com/swagger-ui.html`)
+- [x] README updated with the live demo link
 
 ---
 
-## B.8 Optional: CI Pipeline (GitHub Actions)
+## B.8 CI Pipeline (GitHub Actions)
 
-Not required for V1, but a strong addition if time allows — a `.github/workflows/ci.yml` that runs `mvn test` on every push/PR gives you a green checkmark on every commit in your GitHub history, which is a small but real signal to anyone reviewing the repo.
+Implemented in `.github/workflows/ci.yml`: runs `./mvnw clean test` for `backend/` (Java 21, Temurin) and `npm ci && npm run lint && npm run build` for `frontend/` (Node 22) on every push and pull request to `main`/`master`.
 
-```yaml
-name: CI
-on: [push, pull_request]
-jobs:
-  test:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
-        with:
-          java-version: '21'
-          distribution: 'temurin'
-      - run: mvn test
-```
+---
+
+# PART C — ACTUAL IMPLEMENTATION & POST-MORTEM NOTES (v1.0.0)
+
+## C.1 What Was Built & Verified
+
+- **Clean-machine automated suite (35 tests, 0 failures):**
+  - `AnalyticsEngineTest` (7 tests): WAC calculation, partial sells, allocation weights, best/worst/largest performer, and realized-profit regression (`BUY 10 @ 100` → `SELL 5 @ 120` → `BUY 10 @ 200` keeps realized profit at `+100.00` and isolates per-asset cost basis).
+  - `TransactionServiceTest` (8 Mockito unit tests): zero/negative quantity & price rejection, exact-balance sell vs. `InsufficientHoldingsException`, duplicate transaction rejection, weighted-average `BUY`/`SELL` math, and cross-user asset rejection.
+  - `OwnershipIntegrationTest` (5 `@SpringBootTest` + `MockMvc` tests): verifies User B receives `404` across User A's portfolios, assets, transactions, and dashboard, and missing/garbage tokens return `401` via `JwtAuthenticationEntryPoint`.
+  - `TransactionConcurrencyIntegrationTest` (`@RepeatedTest(10)`): fires two concurrent `SELL(6)` threads on `10` held units via `ExecutorService` + `CountDownLatch`; verifies `@Version` optimistic locking allows exactly 1 success and leaves `quantityHeld = 4`.
+  - `PortfolioSnapshotJobIntegrationTest` (1 integration test): verifies calling `generateDailySnapshots()` twice creates 1 row per portfolio, stores yesterday's closed date, and safely snapshots empty portfolios.
+  - `DashboardAggregatorServiceTest` (3 unit tests): empty portfolio, zero-investment holdings/snapshots, and single snapshot without division by zero.
+  - `application-test.yml`: runs H2 in `MODE=PostgreSQL` with Flyway `V1` and `V2` enabled and Hibernate `ddl-auto: validate` (no `.env` or running Postgres needed).
+- **Live deployment:**
+  - **Backend:** Render Docker Web Service (`https://portsight-backend-2061.onrender.com`) using `backend/Dockerfile`
+  - **Database:** Neon managed serverless PostgreSQL (Flyway `V1` & `V2` applied on startup)
+  - **Frontend:** Netlify (`https://portsightt.netlify.app`) with `VITE_API_BASE_URL` and SPA rewrite (`frontend/public/_redirects` + `frontend/vercel.json`)
+
+## C.2 What Broke & How It Was Fixed
+
+1. **Lombok `ClassFormatError` on Java 21:** Replaced Lombok `@NoArgsConstructor`/`@AllArgsConstructor` on all JPA entities (`User`, `Portfolio`, `Asset`, `Transaction`, `PortfolioSnapshot`) with explicit constructors and pinned Java 21 compiler release in `pom.xml`.
+2. **Snapshot job off-by-one date:** `PortfolioSnapshotJob.generateDailySnapshots()` runs at midnight (`00:00:00`) and originally used `LocalDate.now()` instead of `LocalDate.now().minusDays(1)`. That broke `DashboardAggregatorService`'s lookup for `yesterday`'s snapshot (`LocalDate.now().minusDays(1)`). Fixed `generateDailySnapshots()` to stamp `LocalDate.now().minusDays(1)` (the day just closed).
+3. **Service-layer validation gap:** `TransactionService.recordTransaction()` relied solely on MVC `@Valid` annotations (`@Positive`), so direct service calls in unit tests did not reject `0` or negative values. Added explicit `<= 0` checks in `TransactionService`.
+4. **Hardcoded local credentials & `.env` loading:** Removed literal `DB_PASSWORD` and dev `JWT_SECRET` fallback from `application.yml`, rotated the local Postgres password and `JWT_SECRET` keys, and added `spring.config.import: optional:file:.env[.properties]` so IntelliJ reads `backend/.env` automatically while Docker/CI/Render rely on environment variables.
+5. **Docker port & host DB networking:** Running the container locally initially hit a port `8080` bind conflict with the IDE process and required `host.docker.internal:5432` in `.env.docker` so the container could reach host Postgres.
+6. **Production CORS preflight `403 Invalid CORS request`:** Live registration from `https://portsightt.netlify.app` failed with Axios `Network Error` because Render's `CORS_ALLOWED_ORIGINS` did not match the exact origin (including the `portsightt` spelling and no trailing slash). Externalizing `app.cors.allowed-origins` in `SecurityConfig` and setting `CORS_ALLOWED_ORIGINS=https://portsightt.netlify.app,http://localhost:5173` on Render resolved it.

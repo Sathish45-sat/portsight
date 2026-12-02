@@ -4,9 +4,21 @@ PortSight is a full-stack portfolio analytics and management platform that track
 
 ---
 
+## Live Demo
+
+- **Frontend (Netlify):** https://portsightt.netlify.app
+- **Backend API (Render):** https://portsight-backend-2061.onrender.com
+- **Swagger UI:** https://portsight-backend-2061.onrender.com/swagger-ui.html
+
+> **Free Hosting Notes:**
+> - **Cold starts:** The backend runs on Render's free tier (with serverless PostgreSQL on Neon), so the first request after ~15 minutes of inactivity can take 30–60 seconds while the backend container wakes up.
+> - **Database & demo seed:** The PostgreSQL database is hosted on Neon (persistent, no 30-day expiry). If you ever spin up a fresh database, Flyway automatically recreates the schema on startup (`V1` & `V2`), and you can populate sample user/portfolio/asset/transaction data in one run using [`postman/PortSight.postman_collection.json`](postman/PortSight.postman_collection.json) in Postman's Collection Runner (or register directly in the UI).
+
+---
+
 ## Architecture Overview
 
-- **Backend:** Spring Boot 3.x, Java 21, Spring Security (Stateless JWT), Spring Data JPA, PostgreSQL, Flyway migrations.
+- **Backend:** Spring Boot 4.1.1, Java 21, Spring Security (Stateless JWT), Spring Data JPA, PostgreSQL, Flyway migrations.
 - **Frontend:** React 19, Vite, Tailwind CSS v4, Axios, React Router v7, Recharts.
 - **Analytics Engine:** Isolated financial calculations (Valuation, WAC Profit/Loss, Allocation, Performance, Snapshots).
 
@@ -23,7 +35,7 @@ PortSight is a full-stack portfolio analytics and management platform that track
 4. **Optimistic Locking:**
    - `@Version` concurrency control on `Asset` prevents oversell race conditions during concurrent SELL executions.
 5. **Strict CORS Policy:**
-   - Explicitly restricted to `http://localhost:5173` without wildcards for enhanced security during local development.
+   - Explicitly restricted to configured origins (`CORS_ALLOWED_ORIGINS`, defaulting to `http://localhost:5173,http://127.0.0.1:5173`) without wildcards.
 
 ---
 
@@ -64,9 +76,17 @@ PortSight is a full-stack portfolio analytics and management platform that track
 ### Backend
 ```bash
 cd backend
+cp .env.example .env   # set DB_PASSWORD and a Base64 JWT_SECRET
 ./mvnw spring-boot:run
 ```
 Backend runs on `http://localhost:8080`.
+
+### Running Tests (Clean Machine / No `.env` Required)
+```bash
+cd backend
+./mvnw clean test
+```
+Tests run against H2 in `MODE=PostgreSQL` with Flyway migrations enabled (`application-test.yml`), covering analytics math, service validation, JWT & cross-user ownership (`MockMvc`), `@Version` concurrency (`@RepeatedTest(10)`), and the snapshot job.
 
 ### Frontend
 ```bash
