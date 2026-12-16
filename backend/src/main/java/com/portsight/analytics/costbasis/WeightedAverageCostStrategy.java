@@ -14,6 +14,9 @@ public class WeightedAverageCostStrategy implements CostBasisStrategy {
 
     private static final int SCALE = 2;
     private static final RoundingMode ROUNDING = RoundingMode.HALF_UP;
+    private static final Comparator<Transaction> CHRONOLOGICAL_ORDER =
+            Comparator.comparing(Transaction::getTransactionDate)
+                    .thenComparing(Transaction::getId, Comparator.nullsLast(Comparator.naturalOrder()));
 
     @Override
     public BigDecimal calculateAverageBuyPrice(List<Transaction> transactions) {
@@ -22,7 +25,7 @@ public class WeightedAverageCostStrategy implements CostBasisStrategy {
         }
 
         List<Transaction> sorted = transactions.stream()
-                .sorted(Comparator.comparing(Transaction::getTransactionDate))
+                .sorted(CHRONOLOGICAL_ORDER)
                 .toList();
 
         BigDecimal runningQty = BigDecimal.ZERO;
@@ -54,7 +57,7 @@ public class WeightedAverageCostStrategy implements CostBasisStrategy {
         }
 
         List<Transaction> sorted = transactions.stream()
-                .sorted(Comparator.comparing(Transaction::getTransactionDate))
+                .sorted(CHRONOLOGICAL_ORDER)
                 .toList();
 
         BigDecimal runningQty = BigDecimal.ZERO;

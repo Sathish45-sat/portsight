@@ -16,6 +16,10 @@ public class Transaction {
     public Transaction() {}
 
     public Transaction(Long id, Asset asset, TransactionType transactionType, BigDecimal quantity, BigDecimal pricePerUnit, LocalDateTime transactionDate, LocalDateTime createdAt) {
+        this(id, asset, transactionType, quantity, pricePerUnit, transactionDate, createdAt, null, null);
+    }
+
+    public Transaction(Long id, Asset asset, TransactionType transactionType, BigDecimal quantity, BigDecimal pricePerUnit, LocalDateTime transactionDate, LocalDateTime createdAt, ImportBatch importBatch, String externalId) {
         this.id = id;
         this.asset = asset;
         this.transactionType = transactionType;
@@ -23,6 +27,8 @@ public class Transaction {
         this.pricePerUnit = pricePerUnit;
         this.transactionDate = transactionDate;
         this.createdAt = createdAt;
+        this.importBatch = importBatch;
+        this.externalId = externalId;
     }
 
     @Id
@@ -48,6 +54,13 @@ public class Transaction {
 
     @Column(name = "created_at", nullable = false)
     private LocalDateTime createdAt;
+
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "import_batch_id")
+    private ImportBatch importBatch;
+
+    @Column(name = "external_id", length = 128)
+    private String externalId;
 
     @PrePersist
     protected void onCreate() {

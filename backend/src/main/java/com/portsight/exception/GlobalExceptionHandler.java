@@ -186,5 +186,36 @@ public class GlobalExceptionHandler {
         return ResponseEntity.status(HttpStatus.CONFLICT).body(error);
     }
 
+    // 400: CSV import validation failure
+    @ExceptionHandler(CsvImportValidationException.class)
+    public ResponseEntity<ErrorResponse> handleCsvImportValidation(
+            CsvImportValidationException ex, HttpServletRequest request) {
+        Map<String, String> lineErrors = new HashMap<>();
+        for (var err : ex.getErrors()) {
+            lineErrors.put("line_" + err.getLineNumber(), err.getMessage());
+        }
+        ErrorResponse error = ErrorResponse.builder()
+                .status(HttpStatus.BAD_REQUEST.value())
+                .error("Bad Request")
+                .message(ex.getMessage())
+                .path(request.getRequestURI())
+                .validationErrors(lineErrors)
+                .build();
+        return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(error);
+    }
+
+    // 413: Uploaded file exceeds multipart limit (5 MB)
+    @ExceptionHandler(org.springframework.web.multipart.MaxUploadSizeExceededException.class)
+    public ResponseEntity<ErrorResponse> handleMaxUploadSizeExceeded(
+            org.springframework.web.multipart.MaxUploadSizeExceededException ex, HttpServletRequest request) {
+        ErrorResponse error = ErrorResponse.builder()
+                .status(413)
+                .error("Payload Too Large")
+                .message("Uploaded CSV file exceeds the maximum allowed size of 5 MB")
+                .path(request.getRequestURI())
+                .build();
+        return ResponseEntity.status(HttpStatus.valueOf(413)).body(error);
+    }
+
 
 }

@@ -182,6 +182,13 @@ export const PortfolioDetail = () => {
 
             <div className="flex items-center gap-3">
               <Link
+                to={`/portfolios/${id}/import`}
+                id="import-csv-link"
+                className="bg-surface text-ink border border-rule text-sm font-medium px-3.5 py-1.5 rounded-sm hover:bg-slate-50 transition-colors"
+              >
+                Import / Quick setup
+              </Link>
+              <Link
                 to={`/dashboard?portfolioId=${id}`}
                 id="view-dashboard-link"
                 className="bg-surface text-ink border border-rule text-sm font-medium px-3.5 py-1.5 rounded-sm hover:bg-slate-50 transition-colors"

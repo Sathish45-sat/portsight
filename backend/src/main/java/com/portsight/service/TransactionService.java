@@ -3,6 +3,7 @@ package com.portsight.service;
 import com.portsight.dto.request.TransactionRequest;
 import com.portsight.dto.response.TransactionResponse;
 import com.portsight.entity.Asset;
+import com.portsight.entity.ImportBatch;
 import com.portsight.entity.Transaction;
 import com.portsight.entity.TransactionType;
 import com.portsight.entity.User;
@@ -19,6 +20,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.util.Comparator;
 import java.util.List;
 
 @Service
@@ -41,12 +43,7 @@ public class TransactionService {
 
     @Transactional
     public TransactionResponse recordTransaction(Long assetId, String userEmail, TransactionRequest request) {
-        if (request.getQuantity() == null || request.getQuantity().compareTo(BigDecimal.ZERO) <= 0) {
-            throw new IllegalArgumentException("Transaction quantity must be greater than zero");
-        }
-        if (request.getPricePerUnit() == null || request.getPricePerUnit().compareTo(BigDecimal.ZERO) <= 0) {
-            throw new IllegalArgumentException("Transaction price per unit must be greater than zero");
-        }
+        validatePositiveAmounts(request);
 
         User user = getUserByEmail(userEmail);
 
@@ -54,8 +51,55 @@ public class TransactionService {
         Asset asset = assetRepository.findByIdAndPortfolio_User_Id(assetId, user.getId())
                 .orElseThrow(() -> new AssetNotFoundException("Asset not found with id: " + assetId));
 
-        // 1. Validation for SELL transactions
-        if (request.getTransactionType() == TransactionType.SELL) {
+        Transaction savedTransaction = persistTransaction(asset, request, null, null, false, true);
+        return transactionMapper.toResponse(savedTransaction);
+    }
+
+    /**
+     * Records an imported transaction through the shared validation and persistence path.
+     * Callers importing backdated rows pass updateCacheImmediately=false and invoke
+     * recalculateAssetHoldings once the batch's rows are saved.
+     */
+    @Transactional
+    public Transaction recordImportedTransaction(Asset asset,
+                                                 TransactionRequest request,
+                                                 ImportBatch importBatch,
+                                                 String externalId,
+                                                 boolean externalIdExplicit,
+                                                 boolean updateCacheImmediately) {
+        validatePositiveAmounts(request);
+        return persistTransaction(asset, request, importBatch, externalId, externalIdExplicit, updateCacheImmediately);
+    }
+
+    /**
+     * Recomputes an asset's cached quantityHeld and avgBuyPrice from its full
+     * chronologically sorted transaction ledger.
+     */
+    @Transactional
+    public void recalculateAssetHoldings(Asset asset) {
+        List<Transaction> sorted = transactionRepository.findByAssetIdOrderByTransactionDateAsc(asset.getId())
+                .stream()
+                .sorted(Comparator.comparing(Transaction::getTransactionDate)
+                        .thenComparing(Transaction::getId, Comparator.nullsLast(Comparator.naturalOrder())))
+                .toList();
+
+        asset.setQuantityHeld(BigDecimal.ZERO);
+        asset.setAvgBuyPrice(BigDecimal.ZERO);
+
+        for (Transaction tx : sorted) {
+            applyToAssetCache(asset, tx.getTransactionType(), tx.getQuantity(), tx.getPricePerUnit());
+        }
+
+        assetRepository.save(asset);
+    }
+
+    private Transaction persistTransaction(Asset asset,
+                                           TransactionRequest request,
+                                           ImportBatch importBatch,
+                                           String externalId,
+                                           boolean externalIdExplicit,
+                                           boolean updateCacheImmediately) {
+        if (updateCacheImmediately && request.getTransactionType() == TransactionType.SELL) {
             if (request.getQuantity().compareTo(asset.getQuantityHeld()) > 0) {
                 throw new InsufficientHoldingsException(
                         "Cannot sell more than current holdings. Currently held: "
@@ -64,51 +108,77 @@ public class TransactionService {
             }
         }
 
-        // 2. Prevent duplicate submissions
-        boolean duplicate = transactionRepository.existsByAssetIdAndTransactionTypeAndQuantityAndPricePerUnitAndTransactionDate(
-                asset.getId(),
-                request.getTransactionType(),
-                request.getQuantity(),
-                request.getPricePerUnit(),
-                request.getTransactionDate()
-        );
-
-        if (duplicate) {
-            throw new DuplicateTransactionException("Duplicate transaction submission detected with identical parameters");
+        if (externalId != null && transactionRepository.existsByAssetIdAndExternalId(asset.getId(), externalId)) {
+            throw new DuplicateTransactionException("Duplicate transaction detected for externalId: " + externalId);
         }
 
-        // 3. Save append-only transaction record
+        // Only apply parameter-level deduplication when no explicit broker trade/external ID is supplied,
+        // so two genuinely distinct trades with the same parameters and distinct externalIds are allowed.
+        if (!externalIdExplicit) {
+            boolean duplicate = transactionRepository.existsByAssetIdAndTransactionTypeAndQuantityAndPricePerUnitAndTransactionDate(
+                    asset.getId(),
+                    request.getTransactionType(),
+                    request.getQuantity(),
+                    request.getPricePerUnit(),
+                    request.getTransactionDate()
+            );
+
+            if (duplicate) {
+                throw new DuplicateTransactionException("Duplicate transaction submission detected with identical parameters");
+            }
+        }
+
         Transaction transaction = transactionMapper.toEntity(request, asset);
+        transaction.setImportBatch(importBatch);
+        transaction.setExternalId(externalId);
         Transaction savedTransaction = transactionRepository.save(transaction);
 
-        // 4. Update Asset holdings and weighted average price
-        if (request.getTransactionType() == TransactionType.BUY) {
+        if (updateCacheImmediately) {
+            applyToAssetCache(asset, request.getTransactionType(), request.getQuantity(), request.getPricePerUnit());
+            assetRepository.save(asset);
+        }
+
+        return savedTransaction;
+    }
+
+    private void validatePositiveAmounts(TransactionRequest request) {
+        if (request.getQuantity() == null || request.getQuantity().compareTo(BigDecimal.ZERO) <= 0) {
+            throw new IllegalArgumentException("Transaction quantity must be greater than zero");
+        }
+        if (request.getPricePerUnit() == null || request.getPricePerUnit().compareTo(BigDecimal.ZERO) <= 0) {
+            throw new IllegalArgumentException("Transaction price per unit must be greater than zero");
+        }
+    }
+
+    private void applyToAssetCache(Asset asset,
+                                   TransactionType transactionType,
+                                   BigDecimal quantity,
+                                   BigDecimal pricePerUnit) {
+        if (transactionType == TransactionType.BUY) {
             BigDecimal oldQty = asset.getQuantityHeld();
             BigDecimal oldAvg = asset.getAvgBuyPrice();
-            BigDecimal buyQty = request.getQuantity();
-            BigDecimal buyPrice = request.getPricePerUnit();
 
-            BigDecimal newQty = oldQty.add(buyQty);
-            // newAvg = ((oldQty * oldAvg) + (buyQty * buyPrice)) / newQty
+            BigDecimal newQty = oldQty.add(quantity);
             BigDecimal totalOldCost = oldQty.multiply(oldAvg);
-            BigDecimal totalNewCost = buyQty.multiply(buyPrice);
+            BigDecimal totalNewCost = quantity.multiply(pricePerUnit);
             BigDecimal totalCost = totalOldCost.add(totalNewCost);
             BigDecimal newAvg = totalCost.divide(newQty, 4, RoundingMode.HALF_UP);
 
             asset.setQuantityHeld(newQty);
             asset.setAvgBuyPrice(newAvg);
         } else {
-            // SELL: avgBuyPrice stays identical; reduce quantity held
-            BigDecimal newQty = asset.getQuantityHeld().subtract(request.getQuantity());
+            if (quantity.compareTo(asset.getQuantityHeld()) > 0) {
+                throw new InsufficientHoldingsException(
+                        "Cannot sell more than current holdings. Currently held: "
+                                + asset.getQuantityHeld() + ", requested to sell: " + quantity
+                );
+            }
+            BigDecimal newQty = asset.getQuantityHeld().subtract(quantity);
             asset.setQuantityHeld(newQty);
             if (newQty.compareTo(BigDecimal.ZERO) == 0) {
                 asset.setAvgBuyPrice(BigDecimal.ZERO);
             }
         }
-
-        assetRepository.save(asset);
-
-        return transactionMapper.toResponse(savedTransaction);
     }
 
     @Transactional(readOnly = true)

@@ -3,6 +3,7 @@ import Login from '../pages/Login';
 import Register from '../pages/Register';
 import Portfolios from '../pages/Portfolios';
 import PortfolioDetail from '../pages/PortfolioDetail';
+import PortfolioImport from '../pages/PortfolioImport';
 import Dashboard from '../pages/Dashboard';
 import NotFound from '../pages/NotFound';
 import ProtectedRoute from './ProtectedRoute';
@@ -43,6 +44,14 @@ export const AppRouter = () => {
         element={
           <ProtectedRoute>
             <PortfolioDetail />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/portfolios/:id/import"
+        element={
+          <ProtectedRoute>
+            <PortfolioImport />
           </ProtectedRoute>
         }
       />
