@@ -12,9 +12,12 @@ import java.util.List;
 @Component
 public class WeightedAverageCostStrategy implements CostBasisStrategy {
 
-    private static final int SCALE = 2;
-    private static final RoundingMode ROUNDING = RoundingMode.HALF_UP;
-    private static final Comparator<Transaction> CHRONOLOGICAL_ORDER =
+    public static final int INTERNAL_SCALE = 10;
+    public static final int CACHE_SCALE = 4;
+    public static final int DISPLAY_SCALE = 2;
+    public static final RoundingMode ROUNDING = RoundingMode.HALF_UP;
+
+    public static final Comparator<Transaction> CHRONOLOGICAL_ORDER =
             Comparator.comparing(Transaction::getTransactionDate)
                     .thenComparing(Transaction::getId, Comparator.nullsLast(Comparator.naturalOrder()));
 
@@ -23,31 +26,7 @@ public class WeightedAverageCostStrategy implements CostBasisStrategy {
         if (transactions == null || transactions.isEmpty()) {
             return BigDecimal.ZERO;
         }
-
-        List<Transaction> sorted = transactions.stream()
-                .sorted(CHRONOLOGICAL_ORDER)
-                .toList();
-
-        BigDecimal runningQty = BigDecimal.ZERO;
-        BigDecimal runningAvgBuyPrice = BigDecimal.ZERO;
-
-        for (Transaction tx : sorted) {
-            if (tx.getTransactionType() == TransactionType.BUY) {
-                BigDecimal newQty = runningQty.add(tx.getQuantity());
-                BigDecimal totalCost = (runningQty.multiply(runningAvgBuyPrice))
-                        .add(tx.getQuantity().multiply(tx.getPricePerUnit()));
-
-                runningAvgBuyPrice = totalCost.divide(newQty, SCALE, ROUNDING);
-                runningQty = newQty;
-            } else if (tx.getTransactionType() == TransactionType.SELL) {
-                runningQty = runningQty.subtract(tx.getQuantity());
-                if (runningQty.compareTo(BigDecimal.ZERO) == 0) {
-                    runningAvgBuyPrice = BigDecimal.ZERO;
-                }
-            }
-        }
-
-        return runningAvgBuyPrice.setScale(SCALE, ROUNDING);
+        return replay(transactions).avgBuyPrice().setScale(CACHE_SCALE, ROUNDING);
     }
 
     @Override
@@ -55,7 +34,10 @@ public class WeightedAverageCostStrategy implements CostBasisStrategy {
         if (transactions == null || transactions.isEmpty()) {
             return BigDecimal.ZERO;
         }
+        return replay(transactions).realizedProfit().setScale(DISPLAY_SCALE, ROUNDING);
+    }
 
+    private ReplayResult replay(List<Transaction> transactions) {
         List<Transaction> sorted = transactions.stream()
                 .sorted(CHRONOLOGICAL_ORDER)
                 .toList();
@@ -67,10 +49,10 @@ public class WeightedAverageCostStrategy implements CostBasisStrategy {
         for (Transaction tx : sorted) {
             if (tx.getTransactionType() == TransactionType.BUY) {
                 BigDecimal newQty = runningQty.add(tx.getQuantity());
-                BigDecimal totalCost = (runningQty.multiply(runningAvgBuyPrice))
+                BigDecimal totalCost = runningQty.multiply(runningAvgBuyPrice)
                         .add(tx.getQuantity().multiply(tx.getPricePerUnit()));
 
-                runningAvgBuyPrice = totalCost.divide(newQty, SCALE, ROUNDING);
+                runningAvgBuyPrice = totalCost.divide(newQty, INTERNAL_SCALE, ROUNDING);
                 runningQty = newQty;
             } else if (tx.getTransactionType() == TransactionType.SELL) {
                 BigDecimal profitPerUnit = tx.getPricePerUnit().subtract(runningAvgBuyPrice);
@@ -85,6 +67,9 @@ public class WeightedAverageCostStrategy implements CostBasisStrategy {
             }
         }
 
-        return totalRealizedProfit.setScale(SCALE, ROUNDING);
+        return new ReplayResult(runningQty, runningAvgBuyPrice, totalRealizedProfit);
+    }
+
+    private record ReplayResult(BigDecimal quantityHeld, BigDecimal avgBuyPrice, BigDecimal realizedProfit) {
     }
 }

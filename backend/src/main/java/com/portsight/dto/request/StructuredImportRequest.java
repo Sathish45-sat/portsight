@@ -15,6 +15,9 @@ import java.util.List;
 public class StructuredImportRequest {
     private String fileName;
 
+    @Builder.Default
+    private Boolean dayFirst = Boolean.TRUE;
+
     @NotEmpty(message = "At least one transaction row is required")
     private List<StructuredTransactionRowRequest> rows;
 }

@@ -1,5 +1,6 @@
 package com.portsight.service;
 
+import com.portsight.analytics.costbasis.WeightedAverageCostStrategy;
 import com.portsight.dto.request.TransactionRequest;
 import com.portsight.dto.response.TransactionResponse;
 import com.portsight.entity.Asset;
@@ -14,13 +15,12 @@ import com.portsight.mapper.TransactionMapper;
 import com.portsight.repository.AssetRepository;
 import com.portsight.repository.TransactionRepository;
 import com.portsight.repository.UserRepository;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.security.core.userdetails.UsernameNotFoundException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
-import java.math.RoundingMode;
-import java.util.Comparator;
 import java.util.List;
 
 @Service
@@ -30,15 +30,27 @@ public class TransactionService {
     private final AssetRepository assetRepository;
     private final UserRepository userRepository;
     private final TransactionMapper transactionMapper;
+    private final WeightedAverageCostStrategy costBasisStrategy;
 
     public TransactionService(TransactionRepository transactionRepository,
                               AssetRepository assetRepository,
                               UserRepository userRepository,
                               TransactionMapper transactionMapper) {
+        this(transactionRepository, assetRepository, userRepository, transactionMapper,
+                new WeightedAverageCostStrategy());
+    }
+
+    @Autowired
+    public TransactionService(TransactionRepository transactionRepository,
+                              AssetRepository assetRepository,
+                              UserRepository userRepository,
+                              TransactionMapper transactionMapper,
+                              WeightedAverageCostStrategy costBasisStrategy) {
         this.transactionRepository = transactionRepository;
         this.assetRepository = assetRepository;
         this.userRepository = userRepository;
         this.transactionMapper = transactionMapper;
+        this.costBasisStrategy = costBasisStrategy;
     }
 
     @Transactional
@@ -65,30 +77,43 @@ public class TransactionService {
                                                  TransactionRequest request,
                                                  ImportBatch importBatch,
                                                  String externalId,
-                                                 boolean externalIdExplicit,
+                                                 boolean openingBalance,
                                                  boolean updateCacheImmediately) {
         validatePositiveAmounts(request);
-        return persistTransaction(asset, request, importBatch, externalId, externalIdExplicit, updateCacheImmediately);
+        return persistTransaction(asset, request, importBatch, externalId, openingBalance, updateCacheImmediately);
     }
 
     /**
      * Recomputes an asset's cached quantityHeld and avgBuyPrice from its full
-     * chronologically sorted transaction ledger.
+     * chronologically sorted transaction ledger using the same cost basis strategy
+     * used by the Analytics Engine.
      */
     @Transactional
     public void recalculateAssetHoldings(Asset asset) {
         List<Transaction> sorted = transactionRepository.findByAssetIdOrderByTransactionDateAsc(asset.getId())
                 .stream()
-                .sorted(Comparator.comparing(Transaction::getTransactionDate)
-                        .thenComparing(Transaction::getId, Comparator.nullsLast(Comparator.naturalOrder())))
+                .sorted(WeightedAverageCostStrategy.CHRONOLOGICAL_ORDER)
                 .toList();
 
-        asset.setQuantityHeld(BigDecimal.ZERO);
-        asset.setAvgBuyPrice(BigDecimal.ZERO);
-
+        BigDecimal netQty = BigDecimal.ZERO;
         for (Transaction tx : sorted) {
-            applyToAssetCache(asset, tx.getTransactionType(), tx.getQuantity(), tx.getPricePerUnit());
+            if (tx.getTransactionType() == TransactionType.BUY) {
+                netQty = netQty.add(tx.getQuantity());
+            } else {
+                if (tx.getQuantity().compareTo(netQty) > 0) {
+                    throw new InsufficientHoldingsException(
+                            "Cannot sell more than current holdings. Currently held: "
+                                    + netQty + ", requested to sell: " + tx.getQuantity()
+                    );
+                }
+                netQty = netQty.subtract(tx.getQuantity());
+            }
         }
+
+        asset.setQuantityHeld(netQty);
+        asset.setAvgBuyPrice(netQty.compareTo(BigDecimal.ZERO) == 0
+                ? BigDecimal.ZERO
+                : costBasisStrategy.calculateAverageBuyPrice(sorted));
 
         assetRepository.save(asset);
     }
@@ -97,7 +122,7 @@ public class TransactionService {
                                            TransactionRequest request,
                                            ImportBatch importBatch,
                                            String externalId,
-                                           boolean externalIdExplicit,
+                                           boolean openingBalance,
                                            boolean updateCacheImmediately) {
         if (updateCacheImmediately && request.getTransactionType() == TransactionType.SELL) {
             if (request.getQuantity().compareTo(asset.getQuantityHeld()) > 0) {
@@ -108,13 +133,11 @@ public class TransactionService {
             }
         }
 
-        if (externalId != null && transactionRepository.existsByAssetIdAndExternalId(asset.getId(), externalId)) {
-            throw new DuplicateTransactionException("Duplicate transaction detected for externalId: " + externalId);
-        }
-
-        // Only apply parameter-level deduplication when no explicit broker trade/external ID is supplied,
-        // so two genuinely distinct trades with the same parameters and distinct externalIds are allowed.
-        if (!externalIdExplicit) {
+        if (externalId != null) {
+            if (transactionRepository.existsByAssetIdAndExternalId(asset.getId(), externalId)) {
+                throw new DuplicateTransactionException("Duplicate transaction detected for externalId: " + externalId);
+            }
+        } else {
             boolean duplicate = transactionRepository.existsByAssetIdAndTransactionTypeAndQuantityAndPricePerUnitAndTransactionDate(
                     asset.getId(),
                     request.getTransactionType(),
@@ -122,7 +145,6 @@ public class TransactionService {
                     request.getPricePerUnit(),
                     request.getTransactionDate()
             );
-
             if (duplicate) {
                 throw new DuplicateTransactionException("Duplicate transaction submission detected with identical parameters");
             }
@@ -131,6 +153,7 @@ public class TransactionService {
         Transaction transaction = transactionMapper.toEntity(request, asset);
         transaction.setImportBatch(importBatch);
         transaction.setExternalId(externalId);
+        transaction.setOpeningBalance(openingBalance);
         Transaction savedTransaction = transactionRepository.save(transaction);
 
         if (updateCacheImmediately) {
@@ -162,7 +185,11 @@ public class TransactionService {
             BigDecimal totalOldCost = oldQty.multiply(oldAvg);
             BigDecimal totalNewCost = quantity.multiply(pricePerUnit);
             BigDecimal totalCost = totalOldCost.add(totalNewCost);
-            BigDecimal newAvg = totalCost.divide(newQty, 4, RoundingMode.HALF_UP);
+            BigDecimal newAvg = totalCost.divide(
+                    newQty,
+                    WeightedAverageCostStrategy.CACHE_SCALE,
+                    WeightedAverageCostStrategy.ROUNDING
+            );
 
             asset.setQuantityHeld(newQty);
             asset.setAvgBuyPrice(newAvg);

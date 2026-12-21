@@ -16,12 +16,14 @@ public class ImportBatch {
 
     public ImportBatch() {}
 
-    public ImportBatch(Long id, Portfolio portfolio, String fileName, Integer rowsTotal, Integer rowsImported, LocalDateTime createdAt) {
+    public ImportBatch(Long id, Portfolio portfolio, String fileName, Integer rowsTotal, Integer rowsImported, Integer rowsSkipped, Integer rowsErrored, LocalDateTime createdAt) {
         this.id = id;
         this.portfolio = portfolio;
         this.fileName = fileName;
         this.rowsTotal = rowsTotal;
         this.rowsImported = rowsImported;
+        this.rowsSkipped = rowsSkipped != null ? rowsSkipped : 0;
+        this.rowsErrored = rowsErrored != null ? rowsErrored : 0;
         this.createdAt = createdAt;
     }
 
@@ -42,11 +44,25 @@ public class ImportBatch {
     @Column(name = "rows_imported", nullable = false)
     private Integer rowsImported;
 
+    @Builder.Default
+    @Column(name = "rows_skipped", nullable = false)
+    private Integer rowsSkipped = 0;
+
+    @Builder.Default
+    @Column(name = "rows_errored", nullable = false)
+    private Integer rowsErrored = 0;
+
     @Column(name = "created_at", nullable = false)
     private LocalDateTime createdAt;
 
     @PrePersist
     protected void onCreate() {
         this.createdAt = LocalDateTime.now();
+        if (this.rowsSkipped == null) {
+            this.rowsSkipped = 0;
+        }
+        if (this.rowsErrored == null) {
+            this.rowsErrored = 0;
+        }
     }
 }

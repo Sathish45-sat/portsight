@@ -142,6 +142,7 @@ export const SpreadsheetGridTab = ({
   const [pasteBoxOpen, setPasteBoxOpen] = useState(false);
   const [pasteText, setPasteText] = useState('');
   const [defaultAssetType, setDefaultAssetType] = useState('STOCK');
+  const [dateOrder, setDateOrder] = useState('DMY');
   const [localError, setLocalError] = useState('');
 
   const errorByRowNumber = new Map();
@@ -230,6 +231,7 @@ export const SpreadsheetGridTab = ({
     setLocalError('');
     onPreviewRows({
       fileName: 'Spreadsheet Grid Import',
+      dayFirst: dateOrder === 'DMY',
       rows: populated,
     });
   };
@@ -247,6 +249,19 @@ export const SpreadsheetGridTab = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <select
+            aria-label="Date order"
+            value={dateOrder}
+            onChange={(e) => {
+              onClearPreview();
+              setDateOrder(e.target.value);
+            }}
+            disabled={isBusy}
+            className="bg-canvas text-ink border border-rule text-xs px-2.5 py-1.5 rounded-sm"
+          >
+            <option value="DMY">Date order: Day first</option>
+            <option value="MDY">Date order: Month first</option>
+          </select>
           <button
             type="button"
             onClick={() => setPasteBoxOpen((v) => !v)}

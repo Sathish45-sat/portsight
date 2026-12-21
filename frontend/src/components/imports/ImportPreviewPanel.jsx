@@ -10,6 +10,9 @@ export const ImportPreviewPanel = ({
 
   const previewRows = preview.previewRows || [];
   const visibleRows = previewRows.slice(0, 100);
+  const skippedRows = preview.skippedRows || [];
+  const visibleSkipped = skippedRows.slice(0, 100);
+  const skippedCount = preview.skippedCount ?? skippedRows.length;
 
   return (
     <section
@@ -22,7 +25,7 @@ export const ImportPreviewPanel = ({
             Preview: {preview.fileName}
           </h2>
           <p className="text-xs text-muted mt-0.5">
-            Review summary, parsed transactions, and any row errors before confirming. Nothing has been saved yet.
+            Review summary, skipped duplicates, parsed transactions, and any row errors before confirming. Nothing has been saved yet.
           </p>
         </div>
         <button
@@ -32,18 +35,26 @@ export const ImportPreviewPanel = ({
           disabled={!canConfirm}
           className="bg-accent text-surface text-sm font-medium px-4 py-2 rounded-sm hover:opacity-95 transition-opacity cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
         >
-          {isCommitting ? 'Importing...' : `Confirm import (${preview.validRows} rows)`}
+          {isCommitting
+            ? 'Importing...'
+            : skippedCount > 0
+              ? `Confirm import (${preview.validRows} new, ${skippedCount} skipped)`
+              : `Confirm import (${preview.validRows} rows)`}
         </button>
       </div>
 
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+      <div className="grid grid-cols-2 sm:grid-cols-5 gap-4">
         <div className="border border-rule p-3 rounded-sm">
           <span className="text-xs text-muted block">Total rows</span>
           <span className="text-xl font-serif text-ink tabular-nums">{preview.totalRows}</span>
         </div>
         <div className="border border-rule p-3 rounded-sm">
-          <span className="text-xs text-muted block">Valid rows</span>
+          <span className="text-xs text-muted block">New valid</span>
           <span className="text-xl font-serif text-gain tabular-nums">{preview.validRows}</span>
+        </div>
+        <div className="border border-rule p-3 rounded-sm">
+          <span className="text-xs text-muted block">Skipped</span>
+          <span className="text-xl font-serif text-muted tabular-nums">{skippedCount}</span>
         </div>
         <div className="border border-rule p-3 rounded-sm">
           <span className="text-xs text-muted block">Errors</span>
@@ -69,6 +80,49 @@ export const ImportPreviewPanel = ({
             Assets to be created:{' '}
           </span>
           {preview.newAssets.join(', ')}
+        </div>
+      )}
+
+      {skippedCount > 0 && (
+        <div className="space-y-2">
+          <div className="flex items-center justify-between">
+            <h3 className="text-xs font-semibold uppercase tracking-wider text-muted">
+              {skippedCount} already imported, skipped
+            </h3>
+            {skippedRows.length > 100 && (
+              <span className="text-xs text-muted">
+                Showing first 100 of {skippedRows.length} skipped rows
+              </span>
+            )}
+          </div>
+          <div className="border border-rule rounded-sm overflow-x-auto max-h-56 overflow-y-auto">
+            <table className="w-full text-left text-xs border-collapse">
+              <thead>
+                <tr className="border-b border-rule bg-canvas text-muted uppercase">
+                  <th className="py-2 px-3">Row</th>
+                  <th className="py-2 px-3">Date</th>
+                  <th className="py-2 px-3">Symbol</th>
+                  <th className="py-2 px-3">Side</th>
+                  <th className="py-2 px-3 text-right">Qty</th>
+                  <th className="py-2 px-3 text-right">Price</th>
+                  <th className="py-2 px-3">Status</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-rule">
+                {visibleSkipped.map((row, idx) => (
+                  <tr key={`skip-${row.lineNumber}-${idx}`} className="text-muted">
+                    <td className="py-2 px-3 tabular-nums">#{row.lineNumber}</td>
+                    <td className="py-2 px-3 whitespace-nowrap">{formatDate(row.transactionDate)}</td>
+                    <td className="py-2 px-3 font-medium text-ink whitespace-nowrap">{row.symbol}</td>
+                    <td className="py-2 px-3 whitespace-nowrap">{row.transactionType}</td>
+                    <td className="py-2 px-3 text-right tabular-nums">{formatQuantity(row.quantity)}</td>
+                    <td className="py-2 px-3 text-right tabular-nums">{formatCurrency(row.pricePerUnit)}</td>
+                    <td className="py-2 px-3">{row.reason}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </div>
       )}
 
@@ -104,7 +158,7 @@ export const ImportPreviewPanel = ({
         <div className="space-y-2">
           <div className="flex items-center justify-between">
             <h3 className="text-xs font-semibold uppercase tracking-wider text-muted">
-              Valid transactions ready to import ({previewRows.length})
+              Valid new transactions ready to import ({previewRows.length})
             </h3>
             {previewRows.length > 100 && (
               <span className="text-xs text-muted">

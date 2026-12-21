@@ -1,11 +1,13 @@
 package com.portsight.imports.parser;
 
+import com.portsight.PortsightApplication;
 import com.portsight.dto.response.ImportErrorResponse;
 import com.portsight.entity.AssetType;
 import com.portsight.entity.TransactionType;
 import org.apache.commons.csv.CSVFormat;
 import org.apache.commons.csv.CSVParser;
 import org.apache.commons.csv.CSVRecord;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import java.io.IOException;
@@ -15,8 +17,10 @@ import java.nio.ByteBuffer;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
+import java.time.Clock;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -30,6 +34,17 @@ public class TemplateCsvParser implements BrokerCsvParser {
     private static final Set<String> BASE_REQUIRED_HEADERS = Set.of(
             "date", "assettype", "type", "quantity", "price"
     );
+
+    private final Clock clock;
+
+    public TemplateCsvParser() {
+        this(Clock.system(PortsightApplication.IST_ZONE));
+    }
+
+    @Autowired
+    public TemplateCsvParser(Clock clock) {
+        this.clock = clock;
+    }
 
     @Override
     public boolean supports(List<String> normalizedHeaders) {
@@ -66,6 +81,7 @@ public class TemplateCsvParser implements BrokerCsvParser {
 
         List<ParsedTransactionRow> validRows = new ArrayList<>();
         List<ImportErrorResponse> errors = new ArrayList<>();
+        Map<String, Integer> occurrenceCounter = new HashMap<>();
 
         try (CSVParser parser = format.parse(new StringReader(cleanContent))) {
             Map<String, String> headerLookup = parser.getHeaderNames().stream()
@@ -90,7 +106,7 @@ public class TemplateCsvParser implements BrokerCsvParser {
 
                 // CSVRecord.getRecordNumber() excludes header; +1 gives 1-based file line number
                 int lineNumber = (int) record.getRecordNumber() + 1;
-                parseRow(record, lineNumber, headerLookup, validRows, errors);
+                parseRow(record, lineNumber, headerLookup, occurrenceCounter, validRows, errors);
             }
 
             if (totalRows == 0) {
@@ -106,10 +122,14 @@ public class TemplateCsvParser implements BrokerCsvParser {
     private void parseRow(CSVRecord record,
                           int lineNumber,
                           Map<String, String> headerLookup,
+                          Map<String, Integer> occurrenceCounter,
                           List<ParsedTransactionRow> validRows,
                           List<ImportErrorResponse> errors) {
         try {
-            LocalDateTime txDate = TransactionRowInputValidator.parseDate(getField(record, headerLookup, "date"), true);
+            String rawDate = getField(record, headerLookup, "date");
+            String rawTime = headerLookup.containsKey("time") ? getField(record, headerLookup, "time") : null;
+            LocalDateTime txDate = TransactionRowInputValidator.parseDate(rawDate, rawTime, true, clock);
+
             String assetName = headerLookup.containsKey("name")
                     ? TransactionRowInputValidator.parseOptionalAssetName(getField(record, headerLookup, "name"))
                     : null;
@@ -126,13 +146,19 @@ public class TemplateCsvParser implements BrokerCsvParser {
                     ? TransactionRowInputValidator.parseExternalId(getField(record, headerLookup, "externalid"))
                     : "";
             boolean explicitExternalId = !rawExternalId.isEmpty();
-            String externalId = explicitExternalId
-                    ? rawExternalId
-                    : TransactionRowInputValidator.hashRow(symbol, assetType, txType, quantity, price, txDate);
+            String externalId;
+            if (explicitExternalId) {
+                externalId = rawExternalId;
+            } else {
+                String key = TransactionRowInputValidator.canonicalRowKey(
+                        symbol, assetType, txType, quantity, price, txDate);
+                int occurrence = occurrenceCounter.merge(key, 1, Integer::sum);
+                externalId = TransactionRowInputValidator.hashOccurrence(key, occurrence);
+            }
 
             validRows.add(new ParsedTransactionRow(
                     lineNumber, txDate, symbol, assetName, assetType, txType, quantity, price,
-                    externalId, explicitExternalId, null
+                    externalId, explicitExternalId, null, false
             ));
         } catch (IllegalArgumentException ex) {
             errors.add(new ImportErrorResponse(lineNumber, ex.getMessage()));

@@ -1,8 +1,10 @@
 package com.portsight.integration;
 
 import com.portsight.dto.request.PortfolioRequest;
+import com.portsight.dto.request.PriceUpdateRequest;
 import com.portsight.dto.request.RegisterRequest;
 import com.portsight.entity.Asset;
+import tools.jackson.databind.JsonNode;
 import com.portsight.repository.AssetRepository;
 import com.portsight.repository.ImportBatchRepository;
 import com.portsight.repository.PortfolioRepository;
@@ -144,22 +146,26 @@ class CsvImportIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.totalRealizedProfit").value(100.0));
 
-        // 3. Re-uploading the exact same file reports duplicate errors and leaves holdings unchanged
+        // 3. Re-uploading the exact same file skips all 3 already-imported rows without error and leaves holdings unchanged
         mockMvc.perform(multipart("/api/portfolios/{id}/imports", portfolioAId)
                         .file(file)
                         .param("dryRun", "true")
                         .header("Authorization", "Bearer " + tokenA))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.errorCount").value(3));
+                .andExpect(jsonPath("$.errorCount").value(0))
+                .andExpect(jsonPath("$.skippedCount").value(3))
+                .andExpect(jsonPath("$.validRows").value(0));
 
         mockMvc.perform(multipart("/api/portfolios/{id}/imports", portfolioAId)
                         .file(file)
                         .param("dryRun", "false")
                         .header("Authorization", "Bearer " + tokenA))
-                .andExpect(status().isBadRequest());
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.rowsImported").value(0))
+                .andExpect(jsonPath("$.rowsSkipped").value(3));
 
         assertEquals(3, transactionRepository.findByAssetId(infy.getId()).size());
-        assertEquals(1, importBatchRepository.findByPortfolioIdOrderByCreatedAtDesc(portfolioAId).size());
+        assertEquals(2, importBatchRepository.findByPortfolioIdOrderByCreatedAtDesc(portfolioAId).size());
     }
 
     @Test
@@ -420,5 +426,264 @@ class CsvImportIntegrationTest {
                         .content(payload))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.errorCount").value(2));
+    }
+
+    @Test
+    @DisplayName("Overlapping no-ID exports skip existing #1/#2 identical rows, import only new rows, and reject tradeId conflicts")
+    void importCsv_overlappingExportsAndTradeIdConflict_behavesCorrectly() throws Exception {
+        // 1. Two genuinely identical trades on the same day without trade_id -> both imported (#1 and #2)
+        String initialCsv = "date,symbol,assetType,type,quantity,price\n"
+                + "2026-10-01,INFY,STOCK,BUY,10,1500.00\n"
+                + "2026-10-01,INFY,STOCK,BUY,10,1500.00\n";
+
+        mockMvc.perform(multipart("/api/portfolios/{id}/imports", portfolioAId)
+                        .file(csvFile("jan.csv", initialCsv))
+                        .param("dryRun", "false")
+                        .header("Authorization", "Bearer " + tokenA))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.rowsImported").value(2))
+                .andExpect(jsonPath("$.rowsSkipped").value(0));
+
+        // 2. Overlapping export (2 existing rows + 1 new row) -> skips 2, imports 1, records skipped count in batch history
+        String overlapCsv = initialCsv + "2026-10-15,INFY,STOCK,BUY,5,1600.00\n";
+
+        mockMvc.perform(multipart("/api/portfolios/{id}/imports", portfolioAId)
+                        .file(csvFile("jan-oct.csv", overlapCsv))
+                        .param("dryRun", "true")
+                        .header("Authorization", "Bearer " + tokenA))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.validRows").value(1))
+                .andExpect(jsonPath("$.skippedCount").value(2))
+                .andExpect(jsonPath("$.skippedRows[0].reason").value("Already imported"))
+                .andExpect(jsonPath("$.errorCount").value(0));
+
+        mockMvc.perform(multipart("/api/portfolios/{id}/imports", portfolioAId)
+                        .file(csvFile("jan-oct.csv", overlapCsv))
+                        .param("dryRun", "false")
+                        .header("Authorization", "Bearer " + tokenA))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.rowsImported").value(1))
+                .andExpect(jsonPath("$.rowsSkipped").value(2));
+
+        mockMvc.perform(get("/api/portfolios/{id}/imports", portfolioAId)
+                        .header("Authorization", "Bearer " + tokenA))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].rowsImported").value(1))
+                .andExpect(jsonPath("$[0].rowsSkipped").value(2))
+                .andExpect(jsonPath("$[0].rowsErrored").value(0));
+
+        // 3. Explicit tradeId with modified quantity -> conflict error
+        String firstExplicit = "date,symbol,assetType,type,quantity,price,externalId\n"
+                + "2026-10-20,TCS,STOCK,BUY,10,3000.00,TRD-CONF\n";
+        mockMvc.perform(multipart("/api/portfolios/{id}/imports", portfolioAId)
+                        .file(csvFile("tcs1.csv", firstExplicit))
+                        .param("dryRun", "false")
+                        .header("Authorization", "Bearer " + tokenA))
+                .andExpect(status().isCreated());
+
+        String conflictedExplicit = "date,symbol,assetType,type,quantity,price,externalId\n"
+                + "2026-10-20,TCS,STOCK,BUY,99,3000.00,TRD-CONF\n";
+        mockMvc.perform(multipart("/api/portfolios/{id}/imports", portfolioAId)
+                        .file(csvFile("tcs2.csv", conflictedExplicit))
+                        .param("dryRun", "true")
+                        .header("Authorization", "Bearer " + tokenA))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.errorCount").value(1));
+    }
+
+    @Test
+    @DisplayName("Same-day BUY and SELL succeed in both oldest-first and newest-first file orders")
+    void importCsv_sameDayBuyAndSell_succeedsInBothAscendingAndDescendingOrders() throws Exception {
+        // Ascending portfolio (A): Oct 1 BUY then SELL, followed by Oct 2 BUY
+        String ascendingCsv = "date,symbol,assetType,type,quantity,price,externalId\n"
+                + "2026-10-01,INFY,STOCK,BUY,10,100.00,A-1\n"
+                + "2026-10-01,INFY,STOCK,SELL,4,120.00,A-2\n"
+                + "2026-10-02,INFY,STOCK,BUY,2,110.00,A-3\n";
+
+        mockMvc.perform(multipart("/api/portfolios/{id}/imports", portfolioAId)
+                        .file(csvFile("asc.csv", ascendingCsv))
+                        .param("dryRun", "false")
+                        .header("Authorization", "Bearer " + tokenA))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.rowsImported").value(3));
+
+        // Descending (newest-first) portfolio (B): Oct 2 BUY on top, then Oct 1 SELL above Oct 1 BUY
+        MvcResult resB = mockMvc.perform(post("/api/portfolios")
+                        .header("Authorization", "Bearer " + tokenA)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(new PortfolioRequest("Newest First Portfolio"))))
+                .andExpect(status().isCreated())
+                .andReturn();
+        Long portfolioBId = objectMapper.readTree(resB.getResponse().getContentAsString()).get("id").asLong();
+
+        String descendingCsv = "date,symbol,assetType,type,quantity,price,externalId\n"
+                + "2026-10-02,INFY,STOCK,BUY,2,110.00,D-3\n"
+                + "2026-10-01,INFY,STOCK,SELL,4,120.00,D-2\n"
+                + "2026-10-01,INFY,STOCK,BUY,10,100.00,D-1\n";
+
+        mockMvc.perform(multipart("/api/portfolios/{id}/imports", portfolioBId)
+                        .file(csvFile("desc.csv", descendingCsv))
+                        .param("dryRun", "false")
+                        .header("Authorization", "Bearer " + tokenA))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.rowsImported").value(3));
+
+        Asset ascAsset = assetRepository.findByPortfolioId(portfolioAId).get(0);
+        Asset descAsset = assetRepository.findByPortfolioId(portfolioBId).get(0);
+        assertEquals(0, ascAsset.getQuantityHeld().compareTo(descAsset.getQuantityHeld()));
+        assertEquals(0, ascAsset.getAvgBuyPrice().compareTo(descAsset.getAvgBuyPrice()));
+    }
+
+    @Test
+    @DisplayName("Quick holdings opening balance blocks earlier-dated imports and allows later trades")
+    void importQuickHoldings_blocksEarlierImportsAndAllowsLaterTrades() throws Exception {
+        String holdingsPayload = """
+                {
+                  "sourceLabel": "Quick Holdings Setup",
+                  "holdings": [
+                    {
+                      "rowNumber": 1,
+                      "symbol": "HDFCBANK",
+                      "name": "HDFC Bank Ltd",
+                      "assetType": "STOCK",
+                      "quantity": "10",
+                      "avgBuyPrice": "1500",
+                      "currentPrice": "1700",
+                      "asOfDate": "2026-03-05"
+                    }
+                  ]
+                }
+                """;
+
+        mockMvc.perform(post("/api/portfolios/{id}/imports/holdings", portfolioAId)
+                        .param("dryRun", "false")
+                        .header("Authorization", "Bearer " + tokenA)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(holdingsPayload))
+                .andExpect(status().isCreated());
+
+        // Earlier trade (01 Mar 2026) and same-date date-only trade (05 Mar 2026) must fail
+        String earlierCsv = "date,symbol,assetType,type,quantity,price\n"
+                + "2026-03-01,HDFCBANK,STOCK,BUY,5,1400\n";
+        mockMvc.perform(multipart("/api/portfolios/{id}/imports", portfolioAId)
+                        .file(csvFile("earlier.csv", earlierCsv))
+                        .param("dryRun", "true")
+                        .header("Authorization", "Bearer " + tokenA))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.errorCount").value(1))
+                .andExpect(jsonPath("$.errors[0].message").value(
+                        "HDFCBANK was set up with opening holdings as of 5 Mar 2026. Import only trades after that date."
+                ));
+
+        // Later trade (06 Mar 2026) succeeds cleanly
+        String laterCsv = "date,symbol,assetType,type,quantity,price\n"
+                + "2026-03-06,HDFCBANK,STOCK,BUY,5,1800\n";
+        mockMvc.perform(multipart("/api/portfolios/{id}/imports", portfolioAId)
+                        .file(csvFile("later.csv", laterCsv))
+                        .param("dryRun", "false")
+                        .header("Authorization", "Bearer " + tokenA))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.rowsImported").value(1));
+    }
+
+    @Test
+    @DisplayName("Backdated older BUY before existing later SELL matches single-pass chronological entry on all dashboard & cache metrics")
+    void importCsv_backdatedOlderBuyBeforeExistingSell_matchesSinglePassDashboardAndAssetCache() throws Exception {
+        // Portfolio A: first import newer BUY (Oct 3: 10@200) and later SELL (Oct 5: 5@250)
+        String newerCsv = "date,symbol,assetType,type,quantity,price,externalId\n"
+                + "2026-10-03T10:00:00,RELIANCE,STOCK,BUY,10,200.00,R-2\n"
+                + "2026-10-05T14:00:00,RELIANCE,STOCK,SELL,5,250.00,R-3\n";
+        mockMvc.perform(multipart("/api/portfolios/{id}/imports", portfolioAId)
+                        .file(csvFile("newer.csv", newerCsv))
+                        .param("dryRun", "false")
+                        .header("Authorization", "Bearer " + tokenA))
+                .andExpect(status().isCreated());
+
+        // Then import older BUY (Oct 1: 10@100) -> shifts running avg at Oct 5 SELL from 200 to 150!
+        String olderCsv = "date,symbol,assetType,type,quantity,price,externalId\n"
+                + "2026-10-01T09:30:00,RELIANCE,STOCK,BUY,10,100.00,R-1\n";
+        mockMvc.perform(multipart("/api/portfolios/{id}/imports", portfolioAId)
+                        .file(csvFile("older.csv", olderCsv))
+                        .param("dryRun", "false")
+                        .header("Authorization", "Bearer " + tokenA))
+                .andExpect(status().isCreated());
+
+        Asset relA = assetRepository.findByPortfolioId(portfolioAId).get(0);
+        mockMvc.perform(put("/api/assets/{id}/price", relA.getId())
+                        .header("Authorization", "Bearer " + tokenA)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(new PriceUpdateRequest(new BigDecimal("300.00")))))
+                .andExpect(status().isOk());
+
+        // Portfolio B: enter all 3 trades in one single chronological pass
+        MvcResult resB = mockMvc.perform(post("/api/portfolios")
+                        .header("Authorization", "Bearer " + tokenA)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(new PortfolioRequest("Chronological Reference"))))
+                .andExpect(status().isCreated())
+                .andReturn();
+        Long portfolioBId = objectMapper.readTree(resB.getResponse().getContentAsString()).get("id").asLong();
+
+        String allChronologicalCsv = "date,symbol,assetType,type,quantity,price,externalId\n"
+                + "2026-10-01T09:30:00,RELIANCE,STOCK,BUY,10,100.00,B-1\n"
+                + "2026-10-03T10:00:00,RELIANCE,STOCK,BUY,10,200.00,B-2\n"
+                + "2026-10-05T14:00:00,RELIANCE,STOCK,SELL,5,250.00,B-3\n";
+        mockMvc.perform(multipart("/api/portfolios/{id}/imports", portfolioBId)
+                        .file(csvFile("all.csv", allChronologicalCsv))
+                        .param("dryRun", "false")
+                        .header("Authorization", "Bearer " + tokenA))
+                .andExpect(status().isCreated());
+
+        Asset relB = assetRepository.findByPortfolioId(portfolioBId).get(0);
+        mockMvc.perform(put("/api/assets/{id}/price", relB.getId())
+                        .header("Authorization", "Bearer " + tokenA)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(new PriceUpdateRequest(new BigDecimal("300.00")))))
+                .andExpect(status().isOk());
+
+        // Reload assets and compare cached quantities & avgBuyPrice
+        Asset refreshedA = assetRepository.findById(relA.getId()).orElseThrow();
+        Asset refreshedB = assetRepository.findById(relB.getId()).orElseThrow();
+        assertEquals(0, refreshedA.getQuantityHeld().compareTo(new BigDecimal("15")));
+        assertEquals(0, refreshedA.getAvgBuyPrice().compareTo(new BigDecimal("150.0000")));
+        assertEquals(0, refreshedA.getQuantityHeld().compareTo(refreshedB.getQuantityHeld()));
+        assertEquals(0, refreshedA.getAvgBuyPrice().compareTo(refreshedB.getAvgBuyPrice()));
+
+        // Compare every dashboard figure between A and B
+        JsonNode dashA = objectMapper.readTree(
+                mockMvc.perform(get("/api/portfolios/{id}/dashboard", portfolioAId)
+                                .header("Authorization", "Bearer " + tokenA))
+                        .andExpect(status().isOk())
+                        .andReturn().getResponse().getContentAsString()
+        );
+        JsonNode dashB = objectMapper.readTree(
+                mockMvc.perform(get("/api/portfolios/{id}/dashboard", portfolioBId)
+                                .header("Authorization", "Bearer " + tokenA))
+                        .andExpect(status().isOk())
+                        .andReturn().getResponse().getContentAsString()
+        );
+
+        assertEquals(dashB.get("totalPortfolioValue").decimalValue(), dashA.get("totalPortfolioValue").decimalValue());
+        assertEquals(dashB.get("totalInvestment").decimalValue(), dashA.get("totalInvestment").decimalValue());
+        assertEquals(dashB.get("totalReturnPercentage").decimalValue(), dashA.get("totalReturnPercentage").decimalValue());
+        assertEquals(dashB.get("totalUnrealizedProfit").decimalValue(), dashA.get("totalUnrealizedProfit").decimalValue());
+        assertEquals(0, dashA.get("totalRealizedProfit").decimalValue().compareTo(new BigDecimal("500.00")));
+        assertEquals(dashB.get("totalRealizedProfit").decimalValue(), dashA.get("totalRealizedProfit").decimalValue());
+        assertEquals(dashB.get("totalProfit").decimalValue(), dashA.get("totalProfit").decimalValue());
+        assertEquals(0, dashA.get("holdings").get(0).get("avgCost").decimalValue().compareTo(refreshedA.getAvgBuyPrice()));
+    }
+
+    @Test
+    @DisplayName("Oversized JSON payload (>5 MB) on /imports/rows is rejected with 413 Payload Too Large")
+    void importStructuredRows_oversizedJsonPayload_returns413() throws Exception {
+        String largePadding = "A".repeat(5 * 1024 * 1024 + 1024);
+        String body = "{\"fileName\":\"" + largePadding + "\",\"rows\":[]}";
+
+        mockMvc.perform(post("/api/portfolios/{id}/imports/rows", portfolioAId)
+                        .param("dryRun", "true")
+                        .header("Authorization", "Bearer " + tokenA)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body))
+                .andExpect(status().is(413));
     }
 }

@@ -1,5 +1,6 @@
 package com.portsight.imports.parser;
 
+import com.portsight.PortsightApplication;
 import com.portsight.entity.AssetType;
 import com.portsight.entity.TransactionType;
 
@@ -7,11 +8,14 @@ import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.time.Clock;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.LocalTime;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeFormatterBuilder;
 import java.time.format.DateTimeParseException;
+import java.time.format.ResolverStyle;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
@@ -29,6 +33,11 @@ public final class TransactionRowInputValidator {
             Map.entry("transactiondate", "date"),
             Map.entry("txdate", "date"),
             Map.entry("orderexecutiontime", "date"),
+
+            Map.entry("time", "time"),
+            Map.entry("tradetime", "time"),
+            Map.entry("transactiontime", "time"),
+            Map.entry("executiontime", "time"),
 
             Map.entry("symbol", "symbol"),
             Map.entry("tradingsymbol", "symbol"),
@@ -75,23 +84,57 @@ public final class TransactionRowInputValidator {
             Map.entry("referenceid", "externalid")
     );
 
-    private static final List<DateTimeFormatter> DATE_TIME_FORMATTERS = List.of(
+    private static final List<DateTimeFormatter> ISO_DATE_TIME_FORMATTERS = List.of(
             DateTimeFormatter.ISO_LOCAL_DATE_TIME,
             DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss"),
-            DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"),
+            DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")
+    );
+
+    private static final List<DateTimeFormatter> DMY_DATE_TIME_FORMATTERS = List.of(
             DateTimeFormatter.ofPattern("dd-MM-yyyy HH:mm:ss"),
             DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm:ss"),
             DateTimeFormatter.ofPattern("dd-MM-yyyy HH:mm"),
             DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm")
     );
 
-    private static final List<DateTimeFormatter> DATE_ONLY_FORMATTERS = List.of(
+    private static final List<DateTimeFormatter> MDY_DATE_TIME_FORMATTERS = List.of(
+            DateTimeFormatter.ofPattern("MM-dd-yyyy HH:mm:ss"),
+            DateTimeFormatter.ofPattern("MM/dd/yyyy HH:mm:ss"),
+            DateTimeFormatter.ofPattern("MM-dd-yyyy HH:mm"),
+            DateTimeFormatter.ofPattern("MM/dd/yyyy HH:mm")
+    );
+
+    private static final List<DateTimeFormatter> COMMON_DATE_ONLY_FORMATTERS = List.of(
             DateTimeFormatter.ISO_LOCAL_DATE,
             DateTimeFormatter.ofPattern("yyyy/MM/dd"),
-            DateTimeFormatter.ofPattern("dd-MM-yyyy"),
-            DateTimeFormatter.ofPattern("dd/MM/yyyy"),
             new DateTimeFormatterBuilder().parseCaseInsensitive().appendPattern("dd-MMM-yyyy").toFormatter(Locale.ENGLISH),
             new DateTimeFormatterBuilder().parseCaseInsensitive().appendPattern("d-MMM-yyyy").toFormatter(Locale.ENGLISH)
+    );
+
+    private static final List<DateTimeFormatter> DMY_DATE_ONLY_FORMATTERS = List.of(
+            DateTimeFormatter.ofPattern("dd-MM-uuuu").withResolverStyle(ResolverStyle.STRICT),
+            DateTimeFormatter.ofPattern("dd/MM/uuuu").withResolverStyle(ResolverStyle.STRICT),
+            DateTimeFormatter.ofPattern("d-M-uuuu").withResolverStyle(ResolverStyle.STRICT),
+            DateTimeFormatter.ofPattern("d/M/uuuu").withResolverStyle(ResolverStyle.STRICT)
+    );
+
+    private static final List<DateTimeFormatter> MDY_DATE_ONLY_FORMATTERS = List.of(
+            DateTimeFormatter.ofPattern("MM-dd-uuuu").withResolverStyle(ResolverStyle.STRICT),
+            DateTimeFormatter.ofPattern("MM/dd/uuuu").withResolverStyle(ResolverStyle.STRICT),
+            DateTimeFormatter.ofPattern("M-d-uuuu").withResolverStyle(ResolverStyle.STRICT),
+            DateTimeFormatter.ofPattern("M/d/uuuu").withResolverStyle(ResolverStyle.STRICT)
+    );
+
+    private static final List<DateTimeFormatter> TIME_FORMATTERS = List.of(
+            DateTimeFormatter.ISO_LOCAL_TIME,
+            DateTimeFormatter.ofPattern("HH:mm:ss"),
+            DateTimeFormatter.ofPattern("HH:mm"),
+            DateTimeFormatter.ofPattern("H:mm:ss"),
+            DateTimeFormatter.ofPattern("H:mm"),
+            new DateTimeFormatterBuilder().parseCaseInsensitive().appendPattern("hh:mm:ss a").toFormatter(Locale.ENGLISH),
+            new DateTimeFormatterBuilder().parseCaseInsensitive().appendPattern("hh:mm a").toFormatter(Locale.ENGLISH),
+            new DateTimeFormatterBuilder().parseCaseInsensitive().appendPattern("h:mm:ss a").toFormatter(Locale.ENGLISH),
+            new DateTimeFormatterBuilder().parseCaseInsensitive().appendPattern("h:mm a").toFormatter(Locale.ENGLISH)
     );
 
     private TransactionRowInputValidator() {
@@ -109,37 +152,93 @@ public final class TransactionRowInputValidator {
         return HEADER_ALIASES.getOrDefault(stripped, stripped);
     }
 
-    public static LocalDateTime parseDate(String raw, boolean allowFutureCheck) {
-        String trimmed = raw == null ? "" : raw.trim();
+    public static LocalDateTime parseDate(String rawDate, boolean dayFirst, Clock futureCheckClock) {
+        return parseDate(rawDate, null, dayFirst, futureCheckClock);
+    }
+
+    public static LocalDateTime parseDate(String rawDate, String rawTime, boolean dayFirst, Clock futureCheckClock) {
+        String trimmed = rawDate == null ? "" : rawDate.trim();
         if (trimmed.isEmpty()) {
             throw new IllegalArgumentException("Date is required");
         }
-        LocalDateTime parsed = null;
-        for (DateTimeFormatter fmt : DATE_TIME_FORMATTERS) {
+
+        LocalDateTime parsed = tryParseDateTime(trimmed, dayFirst);
+        if (parsed == null) {
+            LocalDate dateOnly = tryParseDateOnly(trimmed, dayFirst);
+            if (dateOnly != null) {
+                LocalTime timePart = parseOptionalTime(rawTime);
+                parsed = LocalDateTime.of(dateOnly, timePart != null ? timePart : LocalTime.MIDNIGHT);
+            }
+        } else if (rawTime != null && !rawTime.isBlank() && parsed.toLocalTime().equals(LocalTime.MIDNIGHT)) {
+            LocalTime timePart = parseOptionalTime(rawTime);
+            if (timePart != null) {
+                parsed = LocalDateTime.of(parsed.toLocalDate(), timePart);
+            }
+        }
+
+        if (parsed == null) {
+            throw new IllegalArgumentException(
+                    "Invalid date '" + trimmed + "' (expected yyyy-MM-dd, "
+                            + (dayFirst ? "dd-MM-yyyy" : "MM-dd-yyyy")
+                            + ", or yyyy-MM-ddTHH:mm:ss)"
+            );
+        }
+
+        if (futureCheckClock != null) {
+            LocalDate todayIst = LocalDate.now(futureCheckClock.withZone(PortsightApplication.IST_ZONE));
+            if (parsed.toLocalDate().isAfter(todayIst)) {
+                throw new IllegalArgumentException("Transaction date cannot be in the future");
+            }
+        }
+        return parsed;
+    }
+
+    private static LocalDateTime tryParseDateTime(String raw, boolean dayFirst) {
+        for (DateTimeFormatter fmt : ISO_DATE_TIME_FORMATTERS) {
             try {
-                parsed = LocalDateTime.parse(trimmed, fmt);
-                break;
+                return LocalDateTime.parse(raw, fmt);
             } catch (DateTimeParseException ignored) {
             }
         }
-        if (parsed == null) {
-            for (DateTimeFormatter fmt : DATE_ONLY_FORMATTERS) {
-                try {
-                    parsed = LocalDate.parse(trimmed, fmt).atStartOfDay();
-                    break;
-                } catch (DateTimeParseException ignored) {
-                }
+        List<DateTimeFormatter> localeFormatters = dayFirst ? DMY_DATE_TIME_FORMATTERS : MDY_DATE_TIME_FORMATTERS;
+        for (DateTimeFormatter fmt : localeFormatters) {
+            try {
+                return LocalDateTime.parse(raw, fmt);
+            } catch (DateTimeParseException ignored) {
             }
         }
-        if (parsed == null) {
-            throw new IllegalArgumentException(
-                    "Invalid date '" + trimmed + "' (expected yyyy-MM-dd, dd-MM-yyyy, or yyyy-MM-ddTHH:mm:ss)"
-            );
+        return null;
+    }
+
+    private static LocalDate tryParseDateOnly(String raw, boolean dayFirst) {
+        for (DateTimeFormatter fmt : COMMON_DATE_ONLY_FORMATTERS) {
+            try {
+                return LocalDate.parse(raw, fmt);
+            } catch (DateTimeParseException ignored) {
+            }
         }
-        if (allowFutureCheck && parsed.isAfter(LocalDateTime.now())) {
-            throw new IllegalArgumentException("Transaction date cannot be in the future");
+        List<DateTimeFormatter> localeFormatters = dayFirst ? DMY_DATE_ONLY_FORMATTERS : MDY_DATE_ONLY_FORMATTERS;
+        for (DateTimeFormatter fmt : localeFormatters) {
+            try {
+                return LocalDate.parse(raw, fmt);
+            } catch (DateTimeParseException ignored) {
+            }
         }
-        return parsed;
+        return null;
+    }
+
+    private static LocalTime parseOptionalTime(String rawTime) {
+        if (rawTime == null || rawTime.isBlank()) {
+            return null;
+        }
+        String trimmed = rawTime.trim();
+        for (DateTimeFormatter fmt : TIME_FORMATTERS) {
+            try {
+                return LocalTime.parse(trimmed, fmt);
+            } catch (DateTimeParseException ignored) {
+            }
+        }
+        throw new IllegalArgumentException("Invalid time '" + trimmed + "' (expected HH:mm or HH:mm:ss)");
     }
 
     public static String resolveSymbol(String rawSymbol, String assetName) {
@@ -260,13 +359,13 @@ public final class TransactionRowInputValidator {
         return trimmed;
     }
 
-    public static String hashRow(String symbol,
-                                 AssetType assetType,
-                                 TransactionType txType,
-                                 BigDecimal quantity,
-                                 BigDecimal price,
-                                 LocalDateTime txDate) {
-        String canonical = String.join("|",
+    public static String canonicalRowKey(String symbol,
+                                         AssetType assetType,
+                                         TransactionType txType,
+                                         BigDecimal quantity,
+                                         BigDecimal price,
+                                         LocalDateTime txDate) {
+        return String.join("|",
                 symbol,
                 assetType.name(),
                 txType.name(),
@@ -274,9 +373,13 @@ public final class TransactionRowInputValidator {
                 price.stripTrailingZeros().toPlainString(),
                 txDate.toString()
         );
+    }
+
+    public static String hashOccurrence(String canonicalKey, int occurrenceNumber) {
+        String payload = canonicalKey + "|#" + occurrenceNumber;
         try {
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
-            byte[] hash = digest.digest(canonical.getBytes(StandardCharsets.UTF_8));
+            byte[] hash = digest.digest(payload.getBytes(StandardCharsets.UTF_8));
             return HexFormat.of().formatHex(hash);
         } catch (NoSuchAlgorithmException ex) {
             throw new IllegalStateException("SHA-256 unavailable", ex);

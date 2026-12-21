@@ -4,6 +4,7 @@ import {
   TARGET_FIELDS,
   autoDetectColumnMapping,
   buildStructuredRowsFromMapping,
+  detectDateOrder,
   detectHeaderRowIndex,
   formatCellValue,
   parseSpreadsheetFile,
@@ -22,12 +23,27 @@ export const SmartFileImportTab = ({ isBusy, onPreviewRows, onDownloadTemplate, 
   const [presetId, setPresetId] = useState('auto');
   const [mapping, setMapping] = useState({});
   const [defaultAssetType, setDefaultAssetType] = useState('STOCK');
+  const [dateOrder, setDateOrder] = useState('DMY');
+  const [dateOrderAutoDetected, setDateOrderAutoDetected] = useState(false);
   const [localError, setLocalError] = useState('');
 
   const activeSheet = sheets[selectedSheetIndex] || null;
   const rawRows = activeSheet?.rows || [];
   const headerRow = rawRows[headerRowIndex] || [];
   const sampleDataRow = rawRows[headerRowIndex + 1] || [];
+
+  const updateDetectedDateOrder = (rows, hIdx, colMapping) => {
+    const dateColIdx = colMapping?.date;
+    if (typeof dateColIdx !== 'number' || dateColIdx < 0) {
+      setDateOrder('DMY');
+      setDateOrderAutoDetected(false);
+      return;
+    }
+    const sampleDates = rows.slice(hIdx + 1).map((r) => formatCellValue(r[dateColIdx]));
+    const detected = detectDateOrder(sampleDates);
+    setDateOrder(detected.order);
+    setDateOrderAutoDetected(detected.confident);
+  };
 
   const applySheetState = (nextSheets, nextSheetIdx, nextHeaderIdx = null, nextPreset = 'auto') => {
     const sheet = nextSheets[nextSheetIdx];
@@ -41,6 +57,7 @@ export const SmartFileImportTab = ({ isBusy, onPreviewRows, onDownloadTemplate, 
     setHeaderRowIndex(resolvedHeaderIdx);
     setPresetId(nextPreset);
     setMapping(detected);
+    updateDetectedDateOrder(rows, resolvedHeaderIdx, detected);
   };
 
   const handleFileSelected = async (file) => {
@@ -92,7 +109,9 @@ export const SmartFileImportTab = ({ isBusy, onPreviewRows, onDownloadTemplate, 
     onClearPreview();
     setLocalError('');
     setPresetId(nextPreset);
-    setMapping(autoDetectColumnMapping(headerRow, nextPreset));
+    const nextMap = autoDetectColumnMapping(headerRow, nextPreset);
+    setMapping(nextMap);
+    updateDetectedDateOrder(rawRows, headerRowIndex, nextMap);
   };
 
   const handleColumnChange = (targetKey, colIndex) => {
@@ -101,6 +120,9 @@ export const SmartFileImportTab = ({ isBusy, onPreviewRows, onDownloadTemplate, 
     setMapping((prev) => {
       const next = { ...prev, [targetKey]: colIndex };
       saveMappingPreset(headerRow, next);
+      if (targetKey === 'date') {
+        updateDetectedDateOrder(rawRows, headerRowIndex, next);
+      }
       return next;
     });
   };
@@ -128,7 +150,8 @@ export const SmartFileImportTab = ({ isBusy, onPreviewRows, onDownloadTemplate, 
       rawRows,
       headerRowIndex,
       mapping,
-      defaultAssetType
+      defaultAssetType,
+      dateOrder
     );
 
     if (normalizedRows.length === 0) {
@@ -140,6 +163,7 @@ export const SmartFileImportTab = ({ isBusy, onPreviewRows, onDownloadTemplate, 
     setLocalError('');
     onPreviewRows({
       fileName: fileName || 'Uploaded Spreadsheet',
+      dayFirst: dateOrder === 'DMY',
       rows: normalizedRows,
     });
   };
@@ -149,7 +173,8 @@ export const SmartFileImportTab = ({ isBusy, onPreviewRows, onDownloadTemplate, 
         rawRows.slice(0, headerRowIndex + 6),
         headerRowIndex,
         mapping,
-        defaultAssetType
+        defaultAssetType,
+        dateOrder
       )
     : [];
 
@@ -198,8 +223,8 @@ export const SmartFileImportTab = ({ isBusy, onPreviewRows, onDownloadTemplate, 
 
       {activeSheet && (
         <div className="border-t border-rule pt-5 space-y-5">
-          {/* Sheet, Header Row, Preset & Default Asset Type Controls */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+          {/* Sheet, Header Row, Preset, Date Order & Default Asset Type Controls */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
             {sheets.length > 1 && (
               <div>
                 <label className="block text-xs font-medium text-muted mb-1">
@@ -257,6 +282,26 @@ export const SmartFileImportTab = ({ isBusy, onPreviewRows, onDownloadTemplate, 
             </div>
 
             <div>
+              <label htmlFor="date-order-select" className="block text-xs font-medium text-muted mb-1">
+                Date order {dateOrderAutoDetected ? '(auto-detected)' : ''}
+              </label>
+              <select
+                id="date-order-select"
+                value={dateOrder}
+                onChange={(e) => {
+                  onClearPreview();
+                  setDateOrder(e.target.value);
+                  setDateOrderAutoDetected(false);
+                }}
+                disabled={isBusy}
+                className="w-full border border-rule bg-canvas rounded-sm px-2.5 py-1.5 text-sm text-ink"
+              >
+                <option value="DMY">Day first (DD/MM/YYYY)</option>
+                <option value="MDY">Month first (MM/DD/YYYY)</option>
+              </select>
+            </div>
+
+            <div>
               <label className="block text-xs font-medium text-muted mb-1">
                 Default Asset Type (if unmapped)
               </label>
@@ -286,7 +331,7 @@ export const SmartFileImportTab = ({ isBusy, onPreviewRows, onDownloadTemplate, 
               </span>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
               {TARGET_FIELDS.map((field) => {
                 const selectedColIdx = mapping[field.key] ?? -1;
                 const isMissingRequired =
@@ -339,7 +384,7 @@ export const SmartFileImportTab = ({ isBusy, onPreviewRows, onDownloadTemplate, 
           {mappedDataPreview.length > 0 && (
             <div className="space-y-1.5">
               <span className="text-xs font-medium text-muted block">
-                Sample mapped rows (first {mappedDataPreview.length}):
+                Sample normalized rows (first {mappedDataPreview.length}, dates standardized to ISO):
               </span>
               <div className="border border-rule rounded-sm overflow-x-auto">
                 <table className="w-full text-left text-xs border-collapse">

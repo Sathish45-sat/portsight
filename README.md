@@ -59,6 +59,21 @@ graph TD
    - V1 stores the stateless JWT in `localStorage` for straightforward client-side request interception (`axiosInstance`), noting `httpOnly`, `Secure`, `SameSite` cookies with CSRF protection as the hardened V2 path.
 7. **Strict CORS Policy:**
    - Explicitly restricted to configured origins (`CORS_ALLOWED_ORIGINS`, defaulting to `http://localhost:5173,http://127.0.0.1:5173`) without wildcards.
+8. **Unowned Resources Return `404 Not Found` Everywhere:**
+   - All owned resource checks (`portfolios`, `assets`, `transactions`, `dashboard`, `imports`) throw `PortfolioNotOwnedException` / `AssetNotFoundException` mapped to `404` so callers cannot enumerate whether an ID belongs to another user.
+9. **Dynamic Realized Profit Replay & Consistent Precision:**
+   - `ProfitEngine` / `WeightedAverageCostStrategy` replays the chronological transaction ledger (`(transactionDate, id)`) using 10-decimal internal precision so backdated buys update realized profit on later sells accurately without stale cached sale profits; `Asset.avgBuyPrice` caches to 4 decimal places matching DB `NUMERIC(18, 4)` and display profit rounds to 2 decimals.
+
+---
+
+## Supported Import Formats & Ordering Rules
+
+On `/portfolios/{id}/import`, PortSight supports:
+- **Browser `.xlsx` & `.csv`/`.tsv` Column Mapper (`POST /api/portfolios/{id}/imports/rows`):** Map any broker export in the browser (Auto-detect, PortSight Template, Zerodha Console, Groww presets), choose `Day first (DD/MM/YYYY)` or `Month first (MM/DD/YYYY)`, optionally map a separate `Trade Time` column, and leave `Symbol` unmapped for Mutual Funds when `Asset / Scheme Name` is provided (`PREFIX_XXXXXX` code generated deterministically).
+- **Quick Holdings Setup (`POST /api/portfolios/{id}/imports/holdings`):** Enter opening positions `(Symbol/Name, Asset Type, Qty, Avg Buy Price, optional Current Price, optional As-of Date)`; marks opening entries with `is_opening_balance = true` and blocks subsequent imports dated on or before that opening date.
+- **Copy-Paste Spreadsheet Grid (`POST /api/portfolios/{id}/imports/rows`):** Editable grid with direct `Ctrl+V` paste from Excel / Google Sheets.
+- **Direct Multipart CSV (`POST /api/portfolios/{id}/imports`):** Accepts UTF-8 `.csv` files (`<= 5 MB`, `<= 5,000` rows) using PortSight canonical headers (`date, symbol, assetType, type, quantity, price`, optional `name, time, externalId`) or aliases (`trade_date`, `trade_time`, `trade_id`, `order_id`, `asset_type`, `transaction_type`, `price_per_unit`, `qty`, `units`, `nav`, `scheme_name`, `isin`).
+- **Newest-First Files & Overlapping Exports:** When the first valid row's date is after the last valid row's date, tie-breaking on equal timestamps reverses line order so same-day `BUY`/`SELL` pairs process chronologically; if a `Time` column is present, it is combined with the date. Already-imported identical rows are skipped (while conflicting trade IDs fail validation). Future dates are rejected against today's date in `Asia/Kolkata` (`IST`).
 
 ---
 
@@ -82,6 +97,10 @@ Interactive docs are available at [`/swagger-ui.html`](https://portsight-backend
 | Asset | `DELETE /api/assets/{id}` | Delete asset (cascades child transactions) |
 | Transaction | `GET /api/assets/{assetId}/transactions` | List asset transaction history |
 | Transaction | `POST /api/assets/{assetId}/transactions` | Record a `BUY` or `SELL` transaction |
+| Import | `POST /api/portfolios/{portfolioId}/imports` | Preview (`dryRun=true`) or commit (`dryRun=false`) multipart CSV import |
+| Import | `POST /api/portfolios/{portfolioId}/imports/rows` | Preview or commit normalized Excel/CSV mapper & grid rows (max 5 MB / 5,000 rows) |
+| Import | `POST /api/portfolios/{portfolioId}/imports/holdings` | Preview or commit Quick Holdings opening balances |
+| Import | `GET /api/portfolios/{portfolioId}/imports` | List import batch history (imported, skipped & error counts) |
 | Dashboard | `GET /api/portfolios/{portfolioId}/dashboard` | Aggregated valuation, P&L, allocation, performance & snapshots |
 
 ---
@@ -104,7 +123,7 @@ Interactive docs are available at [`/swagger-ui.html`](https://portsight-backend
 │   │   ├── security/                      # JWT authentication & filters
 │   │   └── service/                       # Orchestration & business logic
 │   ├── src/main/resources/
-│   │   ├── db/migration/                  # Flyway SQL migrations (V1, V2)
+│   │   ├── db/migration/                  # Flyway SQL migrations (V1–V4)
 │   │   └── application.yml
 │   └── src/test/                          # Unit, MockMvc ownership, concurrency & snapshot tests
 ├── frontend/                              # Vite + React Application (Port 5173)
@@ -144,7 +163,7 @@ JWT_SECRET=your_base64_encoded_256bit_or_longer_secret
 CORS_ALLOWED_ORIGINS=http://localhost:5173,http://127.0.0.1:5173
 ```
 
-Run the backend (Flyway applies `V1` and `V2` automatically):
+Run the backend (Flyway applies `V1`–`V4` automatically):
 ```bash
 cd backend
 ./mvnw spring-boot:run

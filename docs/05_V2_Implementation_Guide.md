@@ -1,8 +1,8 @@
 # PortSight — V2 Implementation Guide (v1.1 and v1.2)
 
-**Document Version:** 0.2
-**Status:** PLANNED. Nothing in this document is built yet.
-**Companion to:** `01_Project_Plan.md`, `02_System_Design.md`, `03_Implementation.md`, `04_Testing_Deployment.md`
+**Document Version:** 0.3
+**Status:** Feature A SHIPPED on `feature/csv-import` (V3 & V4); Feature B+ PLANNED.
+**Companion to:** `01_Project_Plan.md`, `02_System_Design.md`, `03_Implementation.md`, `04_Testing_Deployment.md`, `06_Feature_A_CSV_Import_Design.md`
 
 **Rule for this document:** it is a living plan. When a feature ships, rewrite its section in past tense to describe what was actually built. If a feature is dropped, delete its section. Never leave a planned feature sitting here as if it exists.
 
@@ -41,91 +41,49 @@
 
 ---
 
-## 4. Feature A — CSV Transaction Import
+## 4. Feature A — Transaction & Portfolio Import (Built on `feature/csv-import`)
 
 ### 4.1 User flow
 
-1. User opens a portfolio and chooses "Import transactions".
-2. User selects a CSV file.
-3. System shows a **preview**: how many rows will be imported, which assets will be created, and every row with an error (line number and reason).
-4. User confirms. If any row has an error, confirm is disabled and the user fixes the file and uploads again.
-5. System applies all rows and shows a summary.
+Users can import data in three modes from `/portfolios/{id}/import` without manually editing files:
+1. **Excel (`.xlsx`) / CSV + Smart Column Mapping:** Client-side parsing (`read-excel-file/browser` + `papaparse`), multi-sheet & banner-skipping header-row detection, presets (`Auto-detect`, `PortSight Template`, `Zerodha Console`, `Groww`), visible `Day first (DD/MM/YYYY)` vs `Month first (MM/DD/YYYY)` selector (auto-detected when any date part exceeds 12), optional **Trade Time** column combination, ISO `yyyy-MM-dd` normalization in browser, and `localStorage` mapping persistence.
+2. **Quick Holdings Setup:** Onboarding form `(Symbol, Name, Asset Type, Quantity, Avg Buy Price, optional Current Price, optional As-of Date)` creating opening `BUY` transactions (`is_opening_balance = true`).
+3. **Copy-Paste Spreadsheet Grid:** Editable table accepting `Ctrl+V` paste directly from Excel or Google Sheets.
 
-Nothing is saved at step 3.
+Every mode runs a stateless dry-run preview showing summary counts (`total`, `new valid`, `skipped`, `errors`, `newAssets`), a skipped-duplicates table (`"Already imported"`), a normalized transaction preview table (dates formatted `dd MMM yyyy`), and row-numbered errors before commit. Confirm stays enabled when `errorCount == 0` and at least one valid or skipped row exists.
 
 ### 4.2 API
 
 | Method | Endpoint | Description |
 |---|---|---|
-| POST | `/api/portfolios/{id}/imports?dryRun=true` | Parse and validate, return the preview, save nothing |
-| POST | `/api/portfolios/{id}/imports?dryRun=false` | Parse, validate again, apply everything in one transaction |
-| GET | `/api/portfolios/{id}/imports` | List past import batches |
+| POST | `/api/portfolios/{id}/imports?dryRun=true\|false` | Multipart `.csv` upload; parse, validate, simulate combined ledger, preview or commit atomically |
+| POST | `/api/portfolios/{id}/imports/rows?dryRun=true\|false` | JSON `StructuredImportRequest` for browser-mapped `.xlsx`/`.csv` and Copy-Paste Grid |
+| POST | `/api/portfolios/{id}/imports/holdings?dryRun=true\|false` | JSON `QuickHoldingsImportRequest` for initial holdings setup |
+| GET | `/api/portfolios/{id}/imports` | Lists past import batches with `rowsImported`, `rowsSkipped`, and `rowsErrored` |
 
-The same file is sent for both calls. Re-parsing on confirm keeps the server stateless and re-validates against current holdings, which may have changed since the preview.
+### 4.3 Schema changes (`V3__add_csv_import_support.sql` & `V4__import_opening_balance_and_batch_counts.sql`)
 
-### 4.3 Schema changes (new Flyway migration, never edit `V1__init_schema.sql`)
+- `import_batches` (`V3` + `V4`): `id`, `portfolio_id`, `file_name`, `rows_total`, `rows_imported`, `rows_skipped`, `rows_errored`, `created_at`
+- `transactions.import_batch_id` (`V3`, nullable FK -> `import_batches`, `ON DELETE SET NULL`)
+- `transactions.external_id` (`V3`, nullable `VARCHAR(128)`): explicit broker trade/order ID when present, otherwise a SHA-256 digest of the canonical fields plus within-file occurrence number (`#1`, `#2`, …)
+- `transactions.is_opening_balance` (`V4`, `BOOLEAN NOT NULL DEFAULT FALSE`): marks Quick Holdings opening balances so later imports dated on or before the opening balance timestamp are rejected
+- `UNIQUE (asset_id, external_id)` (`V3`): standard unique constraint compatible with both PostgreSQL and H2 `MODE=PostgreSQL` (allows multiple manual `NULL` `external_id` rows)
 
-- `import_batches`: `id`, `portfolio_id`, `file_name`, `rows_total`, `rows_imported`, `created_at`
-- `transactions.import_batch_id` (nullable, references `import_batches`)
-- `transactions.external_id` (nullable): the broker's trade id when the file has one, otherwise a hash of the row's fields
-- `UNIQUE (asset_id, external_id)` constraint so re-uploading the same file cannot create duplicates. *(Use a standard `UNIQUE (asset_id, external_id)` constraint rather than a PostgreSQL `WHERE external_id IS NOT NULL` partial index so the Flyway migration stays compatible with H2 `MODE=PostgreSQL` in `application-test.yml`; multiple `NULL` rows remain allowed in both PostgreSQL and H2.)*
+### 4.4 Backend design & implemented rules
 
-### 4.4 Backend design
+- `BrokerCsvParser` & `TemplateCsvParser` (`commons-csv`): single-pass UTF-8 BOM-safe parsing supporting both canonical headers (`date, symbol, assetType, type, quantity, price`, optional `name, time, externalId`) and common broker aliases (`trade_date`, `transaction_date`, `trade_time`, `trade_id`, `order_id`, `asset_type`, `transaction_type`, `price_per_unit`, `qty`, `units`, `nav`, `scheme_name`, `isin`).
+- **Mutual fund symbol derivation (`TransactionRowInputValidator`):** when `symbol` is omitted and `name` / `scheme_name` is supplied, derives a deterministic `<= 20`-char code (`PREFIX_XXXXXX` via SHA-256) so Direct vs. Regular plans do not collide while keeping full scheme names in `Asset.name`.
+- **Newest-first ordering & combined ledger replay (`ImportService`):** detects descending exports (`firstDate > lastDate`) and reverses line-number tie-breaking on equal timestamps; combines existing DB rows + incoming rows chronologically to reject oversells during preview, then delegates persistence to `TransactionService` and recomputes `Asset.quantityHeld` and `Asset.avgBuyPrice` from the full ledger (`WeightedAverageCostStrategy` keeps 10-decimal internal precision, `4`-decimal DB/cache `avgBuyPrice`, `2`-decimal realized profit display).
+- **Non-fatal duplicates & conflicts:** matching `(asset_id, external_id)` with identical parameters is skipped (`Already imported`); matching `external_id` with different parameters is a conflict error; duplicate `external_id` within the same file is an error.
+- **Security & limits:** 5 MB multipart limit (`application.yml`), 5 MB JSON request-size filter (`JsonRequestSizeLimitFilter` returning `413` on both `Content-Length` and chunked bodies), 5,000-row cap, IST `Clock` (`Asia/Kolkata`) for future-date checks, and `404 Not Found` (`PortfolioNotOwnedException`) for unowned portfolios so ID existence is not leaked.
 
-- `BrokerCsvParser` interface: `supports(headers)` and `parse(file)` returning a list of normalized rows (date, symbol, type, quantity, price, external id).
-- Implementations: `TemplateCsvParser` (PortSight's own format, includes an asset type column so mutual funds work) and one broker adapter. **Choose the broker after looking at a real export file; do not guess column names.**
-- `ImportService`:
-  1. Parse and normalize rows.
-  2. Sort by date and time ascending (files are often in reverse or mixed order, and WAC depends on order).
-  3. Dry run: simulate running holdings per asset in memory, starting from each asset's current `quantityHeld`, and collect row errors.
-  4. Commit: inside one `@Transactional` method, create missing assets, then push each row through the **existing `TransactionService`** (attaching `importBatch` and `externalId`). Do not write a second validation/accounting code path for imports.
-  5. **Backdated import recalculation (chosen approach):** `TransactionService` updates `asset.avgBuyPrice` and `asset.quantityHeld` incrementally assuming new rows are newer than existing ones. To support importing historical broker CSVs into existing assets safely, dry run replays the **full combined ledger** (existing DB transactions + parsed CSV rows sorted chronologically) to verify holdings never dip below zero at any point, and commit recomputes and saves `asset.avgBuyPrice` and `asset.quantityHeld` from that sorted ledger at the end of the batch.
-- All-or-nothing. A partial import leaves holdings in a state the user cannot easily reason about.
-- Use a CSV library (e.g., Apache Commons CSV). Never split lines on commas.
+### 4.5 Tests & status
 
-### 4.4.1 Validation rules
-
-| Rule | Limit or behavior |
-|---|---|
-| File type | `.csv` only, UTF-8, header row required |
-| File size | 5 MB maximum (adjust after testing) |
-| Row count | 5,000 maximum per file |
-| Quantity and price | Must be positive `BigDecimal`, same decimal places as the existing schema (`18,6` quantity, `18,4` price) |
-| Type | Mapped to `BUY` or `SELL`; anything else is a row error |
-| Oversell | Row error that says which asset and how many units are missing. Common cause: the file starts after the user's earlier purchases |
-| Duplicates | Rows already imported (by `external_id` or identical existing transaction parameters) are reported, not silently skipped |
-| Unknown symbol | Creates a new asset with `current_price = 0` (`V1__init_schema.sql` allows `0` at DB level) until a price is set manually or synced in Feature B |
-
-The uploaded file is discarded after processing. Only parsed transactions are stored.
-
-### 4.5 Frontend
-
-- Import page: file input, preview table with summary counts, error list with line numbers, confirm button (disabled while errors exist), result summary.
-- Loading state during upload, plain-language error messages, keyboard accessible.
-- After a successful import, refetch holdings and the dashboard.
-
-### 4.6 Decision: append-only and undo
-
-V1 transactions are append-only. Imports raise the question "how do I undo a bad import?". For v1.1, keep append-only and rely on the preview step. Storing `import_batch_id` means undo-by-batch can be added later without another migration.
-
-### 4.7 Tests
-
-- Parser unit tests with sample files: valid, bad number, bad date, missing column, empty file, oversized file, wrong encoding.
-- Out-of-order rows give the same result as sorted rows.
-- Backdated CSV rows relative to existing transactions recompute `avgBuyPrice`, `quantityHeld`, and realized profit identically to chronological entry, and fail cleanly if a backdated `SELL` causes historical holdings to dip below zero.
-- Oversell is detected and reported with the right line number.
-- Importing the same file twice leaves holdings unchanged the second time.
-- A failing row means nothing is saved (check holdings and transaction count afterwards).
-- Imported transactions give the same `avgBuyPrice` and realized profit as entering them by hand.
-- Ownership: a user cannot import into another user's portfolio.
-
-### 4.8 Exit checklist
-
-- [ ] Real export file from at least one broker imports correctly
-- [ ] Preview matches what actually gets saved
-- [ ] Re-upload creates no duplicates
-- [ ] Analytics numbers after import match a hand calculation
-- [ ] README and docs describe only what was built, including supported formats
+- Verified across `TemplateCsvParserTest` (including fixed IST `Clock`, Direct vs. Regular symbol derivation, occurrence hashes `#1`/`#2`, and alias headers), `CsvImportIntegrationTest` (ascending & newest-first same-day `BUY`+`SELL`, partial overlaps, conflicts, opening-balance date guard, backdated `BUY` before existing `SELL` parity with chronological entry, and `413` JSON payload limit), and `frontend/tests/importParsers.test.mjs` run under both `TZ=Asia/Kolkata` and `TZ=America/Los_Angeles`.
+- [x] Mapped `.xlsx` / `.csv`, Quick Holdings, Copy-Paste Grid, and direct CSV uploads work end-to-end
+- [x] Overlapping re-uploads skip already-imported rows cleanly without duplicate creation
+- [x] Analytics numbers after backdated import match single-pass chronological entry on all metrics
+- [x] Unowned portfolio decision (`404 Not Found`) and supported formats documented in README & Design Note
 
 ---
 

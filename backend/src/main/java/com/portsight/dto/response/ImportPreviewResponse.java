@@ -15,11 +15,15 @@ public class ImportPreviewResponse {
     private String fileName;
     private int totalRows;
     private int validRows;
+    private int skippedCount;
     private int errorCount;
     private List<String> newAssets;
     private List<ImportPreviewRowResponse> previewRows;
+    private List<ImportSkippedRowResponse> skippedRows;
     private List<ImportErrorResponse> errors;
     private boolean committed;
     private Long importBatchId;
     private Integer rowsImported;
+    private Integer rowsSkipped;
+    private Integer rowsErrored;
 }
