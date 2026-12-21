@@ -112,6 +112,7 @@ export const QuickHoldingsTab = ({
   onClearPreview,
 }) => {
   const [holdings, setHoldings] = useState([createEmptyHolding(), createEmptyHolding()]);
+  const [dateOrder, setDateOrder] = useState('DMY');
   const [localError, setLocalError] = useState('');
 
   const errorByRowNumber = new Map();
@@ -177,6 +178,7 @@ export const QuickHoldingsTab = ({
     setLocalError('');
     onPreviewHoldings({
       sourceLabel: 'Quick Holdings Setup',
+      dayFirst: dateOrder === 'DMY',
       holdings: populated,
     });
   };
@@ -194,7 +196,20 @@ export const QuickHoldingsTab = ({
           </p>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <select
+            aria-label="Date order"
+            value={dateOrder}
+            onChange={(e) => {
+              onClearPreview();
+              setDateOrder(e.target.value);
+            }}
+            disabled={isBusy}
+            className="bg-canvas text-ink border border-rule text-xs px-2.5 py-1.5 rounded-sm"
+          >
+            <option value="DMY">Date order: Day first</option>
+            <option value="MDY">Date order: Month first</option>
+          </select>
           <button
             type="button"
             onClick={() => {

@@ -1,5 +1,6 @@
 package com.portsight.config;
 
+import com.portsight.security.JsonRequestSizeLimitFilter;
 import com.portsight.security.JwtAuthenticationEntryPoint;
 import com.portsight.security.JwtAuthenticationFilter;
 import org.springframework.beans.factory.annotation.Value;
@@ -30,13 +31,16 @@ import java.util.List;
 public class SecurityConfig {
 
     private final JwtAuthenticationFilter jwtFilter;
+    private final JsonRequestSizeLimitFilter jsonRequestSizeLimitFilter;
     private final JwtAuthenticationEntryPoint authenticationEntryPoint;
     private final List<String> allowedOrigins;
 
     public SecurityConfig(JwtAuthenticationFilter jwtFilter,
+                          JsonRequestSizeLimitFilter jsonRequestSizeLimitFilter,
                           JwtAuthenticationEntryPoint authenticationEntryPoint,
                           @Value("${app.cors.allowed-origins:http://localhost:5173,http://127.0.0.1:5173}") String allowedOriginsCsv) {
         this.jwtFilter = jwtFilter;
+        this.jsonRequestSizeLimitFilter = jsonRequestSizeLimitFilter;
         this.authenticationEntryPoint = authenticationEntryPoint;
         this.allowedOrigins = Arrays.stream(allowedOriginsCsv.split(","))
                 .map(String::trim)
@@ -59,6 +63,7 @@ public class SecurityConfig {
                         .anyRequest().authenticated()
                 )
                 .addFilterBefore(jwtFilter, UsernamePasswordAuthenticationFilter.class)
+                .addFilterAfter(jsonRequestSizeLimitFilter, JwtAuthenticationFilter.class)
                 .build();
     }
 

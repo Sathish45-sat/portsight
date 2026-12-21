@@ -12,6 +12,7 @@ import lombok.NoArgsConstructor;
 public class StructuredTransactionRowRequest {
     private Integer rowNumber;
     private String date;
+    private String time;
     private String symbol;
     private String name;
     private String assetType;

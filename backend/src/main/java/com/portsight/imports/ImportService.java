@@ -1,5 +1,6 @@
 package com.portsight.imports;
 
+import com.portsight.PortsightApplication;
 import com.portsight.dto.request.QuickHoldingRowRequest;
 import com.portsight.dto.request.QuickHoldingsImportRequest;
 import com.portsight.dto.request.StructuredImportRequest;
@@ -9,6 +10,7 @@ import com.portsight.dto.response.ImportBatchResponse;
 import com.portsight.dto.response.ImportErrorResponse;
 import com.portsight.dto.response.ImportPreviewResponse;
 import com.portsight.dto.response.ImportPreviewRowResponse;
+import com.portsight.dto.response.ImportSkippedRowResponse;
 import com.portsight.entity.Asset;
 import com.portsight.entity.AssetType;
 import com.portsight.entity.ImportBatch;
@@ -39,8 +41,10 @@ import org.springframework.web.multipart.MultipartFile;
 import java.io.IOException;
 import java.io.StringReader;
 import java.math.BigDecimal;
+import java.time.Clock;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -49,6 +53,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -56,6 +61,8 @@ import java.util.stream.Collectors;
 public class ImportService {
 
     public static final long MAX_FILE_SIZE_BYTES = 5L * 1024 * 1024;
+    private static final DateTimeFormatter OPENING_DATE_FORMATTER =
+            DateTimeFormatter.ofPattern("d MMM yyyy", Locale.ENGLISH);
 
     private final List<BrokerCsvParser> parsers;
     private final PortfolioRepository portfolioRepository;
@@ -64,6 +71,7 @@ public class ImportService {
     private final ImportBatchRepository importBatchRepository;
     private final UserRepository userRepository;
     private final TransactionService transactionService;
+    private final Clock clock;
 
     public ImportService(List<BrokerCsvParser> parsers,
                          PortfolioRepository portfolioRepository,
@@ -71,7 +79,8 @@ public class ImportService {
                          TransactionRepository transactionRepository,
                          ImportBatchRepository importBatchRepository,
                          UserRepository userRepository,
-                         TransactionService transactionService) {
+                         TransactionService transactionService,
+                         Clock clock) {
         this.parsers = parsers;
         this.portfolioRepository = portfolioRepository;
         this.assetRepository = assetRepository;
@@ -79,6 +88,7 @@ public class ImportService {
         this.importBatchRepository = importBatchRepository;
         this.userRepository = userRepository;
         this.transactionService = transactionService;
+        this.clock = clock;
     }
 
     @Transactional
@@ -115,9 +125,11 @@ public class ImportService {
             );
         }
 
+        boolean dayFirst = request.getDayFirst() == null || request.getDayFirst();
         String sourceName = sanitizeSourceName(request.getFileName(), "Grid Import");
         List<ParsedTransactionRow> validRows = new ArrayList<>();
         List<ImportErrorResponse> errors = new ArrayList<>();
+        Map<String, Integer> occurrenceCounter = new HashMap<>();
 
         for (int i = 0; i < rawRows.size(); i++) {
             StructuredTransactionRowRequest row = rawRows.get(i);
@@ -129,7 +141,8 @@ public class ImportService {
                 continue;
             }
             try {
-                LocalDateTime txDate = TransactionRowInputValidator.parseDate(row.getDate(), true);
+                LocalDateTime txDate = TransactionRowInputValidator.parseDate(
+                        row.getDate(), row.getTime(), dayFirst, clock);
                 String assetName = TransactionRowInputValidator.parseOptionalAssetName(row.getName());
                 String symbol = TransactionRowInputValidator.resolveSymbol(row.getSymbol(), assetName);
                 AssetType assetType = TransactionRowInputValidator.parseAssetType(row.getAssetType());
@@ -139,13 +152,19 @@ public class ImportService {
 
                 String rawExternalId = TransactionRowInputValidator.parseExternalId(row.getExternalId());
                 boolean explicitExternalId = !rawExternalId.isEmpty();
-                String externalId = explicitExternalId
-                        ? rawExternalId
-                        : TransactionRowInputValidator.hashRow(symbol, assetType, txType, quantity, price, txDate);
+                String externalId;
+                if (explicitExternalId) {
+                    externalId = rawExternalId;
+                } else {
+                    String key = TransactionRowInputValidator.canonicalRowKey(
+                            symbol, assetType, txType, quantity, price, txDate);
+                    int occurrence = occurrenceCounter.merge(key, 1, Integer::sum);
+                    externalId = TransactionRowInputValidator.hashOccurrence(key, occurrence);
+                }
 
                 validRows.add(new ParsedTransactionRow(
                         rowNumber, txDate, symbol, assetName, assetType, txType,
-                        quantity, price, externalId, explicitExternalId, null
+                        quantity, price, externalId, explicitExternalId, null, false
                 ));
             } catch (IllegalArgumentException ex) {
                 errors.add(new ImportErrorResponse(rowNumber, ex.getMessage()));
@@ -173,10 +192,13 @@ public class ImportService {
             );
         }
 
+        boolean dayFirst = request.getDayFirst() == null || request.getDayFirst();
         String sourceName = sanitizeSourceName(request.getSourceLabel(), "Quick Holdings Setup");
         List<ParsedTransactionRow> validRows = new ArrayList<>();
         List<ImportErrorResponse> errors = new ArrayList<>();
         Set<String> seenSymbols = new HashSet<>();
+
+        LocalDate todayIst = LocalDate.now(clock.withZone(PortsightApplication.IST_ZONE));
 
         for (int i = 0; i < rawHoldings.size(); i++) {
             QuickHoldingRowRequest item = rawHoldings.get(i);
@@ -202,15 +224,16 @@ public class ImportService {
                         ? TransactionRowInputValidator.parseNonNegativeDecimal(item.getCurrentPrice(), "Current price", 4)
                         : BigDecimal.ZERO;
                 LocalDateTime asOfDate = (item.getAsOfDate() != null && !item.getAsOfDate().isBlank())
-                        ? TransactionRowInputValidator.parseDate(item.getAsOfDate(), true)
-                        : LocalDate.now().atStartOfDay();
+                        ? TransactionRowInputValidator.parseDate(item.getAsOfDate(), null, dayFirst, clock)
+                        : todayIst.atStartOfDay();
 
-                String externalId = TransactionRowInputValidator.hashRow(
+                String key = TransactionRowInputValidator.canonicalRowKey(
                         symbol, assetType, TransactionType.BUY, quantity, avgBuyPrice, asOfDate);
+                String externalId = TransactionRowInputValidator.hashOccurrence(key, 1);
 
                 validRows.add(new ParsedTransactionRow(
                         rowNumber, asOfDate, symbol, assetName, assetType, TransactionType.BUY,
-                        quantity, avgBuyPrice, externalId, false, currentPrice
+                        quantity, avgBuyPrice, externalId, false, currentPrice, true
                 ));
             } catch (IllegalArgumentException ex) {
                 errors.add(new ImportErrorResponse(rowNumber, ex.getMessage()));
@@ -227,6 +250,7 @@ public class ImportService {
                                                 boolean rejectExistingTransactions) {
         Long portfolioId = portfolio.getId();
         List<ImportErrorResponse> errors = new ArrayList<>(parsed.errors());
+        List<ImportSkippedRowResponse> skippedRows = new ArrayList<>();
         List<ParsedTransactionRow> validCandidateRows = new ArrayList<>();
 
         Map<String, Asset> existingAssetsBySymbol = assetRepository.findByPortfolioId(portfolioId)
@@ -238,7 +262,6 @@ public class ImportService {
                 .collect(Collectors.groupingBy(tx -> tx.getAsset().getId()));
 
         Set<String> seenExternalIdsInFile = new HashSet<>();
-        Set<String> seenDuplicateKeysInFile = new HashSet<>();
         Map<String, AssetType> plannedAssetTypes = new HashMap<>();
 
         for (ParsedTransactionRow row : parsed.rows()) {
@@ -251,13 +274,33 @@ public class ImportService {
                 continue;
             }
 
-            if (rejectExistingTransactions && existingAsset != null
-                    && !existingTxByAssetId.getOrDefault(existingAsset.getId(), List.of()).isEmpty()) {
+            List<Transaction> existingTxs = existingAsset != null
+                    ? existingTxByAssetId.getOrDefault(existingAsset.getId(), List.of())
+                    : List.of();
+
+            if (rejectExistingTransactions && !existingTxs.isEmpty()) {
                 errors.add(new ImportErrorResponse(
                         row.lineNumber(),
                         row.symbol() + " already has existing transactions. Use Transaction Import or Add Transaction instead."
                 ));
                 continue;
+            }
+
+            if (!rejectExistingTransactions) {
+                Optional<LocalDateTime> openingDateOpt = existingTxs.stream()
+                        .filter(Transaction::isOpeningBalance)
+                        .map(Transaction::getTransactionDate)
+                        .max(Comparator.naturalOrder());
+
+                if (openingDateOpt.isPresent() && !row.transactionDate().isAfter(openingDateOpt.get())) {
+                    String formattedOpeningDate = openingDateOpt.get().format(OPENING_DATE_FORMATTER);
+                    errors.add(new ImportErrorResponse(
+                            row.lineNumber(),
+                            row.symbol() + " was set up with opening holdings as of "
+                                    + formattedOpeningDate + ". Import only trades after that date."
+                    ));
+                    continue;
+                }
             }
 
             AssetType previousPlannedType = plannedAssetTypes.putIfAbsent(row.symbol(), row.assetType());
@@ -273,67 +316,56 @@ public class ImportService {
             if (!seenExternalIdsInFile.add(inFileExtKey)) {
                 errors.add(new ImportErrorResponse(
                         row.lineNumber(),
-                        row.externalIdExplicit()
-                                ? "Duplicate externalId '" + row.externalId() + "' within import for " + row.symbol()
-                                : "Duplicate row within import for " + row.symbol()
+                        "Duplicate trade ID '" + row.externalId() + "' within import for " + row.symbol()
                 ));
                 continue;
             }
 
-            // Only enforce same-parameter deduplication when no explicit broker trade/external ID is supplied.
-            if (!row.externalIdExplicit()) {
-                String inFileParamKey = row.symbol() + "|" + row.transactionType() + "|"
-                        + row.quantity().stripTrailingZeros().toPlainString() + "|"
-                        + row.pricePerUnit().stripTrailingZeros().toPlainString() + "|"
-                        + row.transactionDate();
-                if (!seenDuplicateKeysInFile.add(inFileParamKey)) {
-                    errors.add(new ImportErrorResponse(
-                            row.lineNumber(),
-                            "Duplicate transaction parameters within import for " + row.symbol()
-                    ));
-                    continue;
-                }
-            }
-
             if (existingAsset != null) {
-                List<Transaction> existingTxs = existingTxByAssetId.getOrDefault(existingAsset.getId(), List.of());
-                boolean duplicateExternalId = existingTxs.stream()
-                        .anyMatch(tx -> row.externalId().equals(tx.getExternalId()));
-                if (duplicateExternalId) {
-                    errors.add(new ImportErrorResponse(
-                            row.lineNumber(),
-                            "Row already imported (duplicate externalId for " + row.symbol() + ")"
-                    ));
-                    continue;
-                }
+                Transaction matchedByExtId = existingTxs.stream()
+                        .filter(tx -> row.externalId().equals(tx.getExternalId()))
+                        .findFirst()
+                        .orElse(null);
 
-                if (!row.externalIdExplicit()) {
-                    boolean duplicateParams = existingTxs.stream().anyMatch(tx ->
-                            tx.getTransactionType() == row.transactionType()
-                                    && tx.getQuantity().compareTo(row.quantity()) == 0
-                                    && tx.getPricePerUnit().compareTo(row.pricePerUnit()) == 0
-                                    && tx.getTransactionDate().equals(row.transactionDate())
-                    );
-                    if (duplicateParams) {
+                if (matchedByExtId != null) {
+                    boolean sameContent = matchedByExtId.getTransactionType() == row.transactionType()
+                            && matchedByExtId.getQuantity().compareTo(row.quantity()) == 0
+                            && matchedByExtId.getPricePerUnit().compareTo(row.pricePerUnit()) == 0
+                            && matchedByExtId.getTransactionDate().equals(row.transactionDate());
+
+                    if (sameContent) {
+                        skippedRows.add(ImportSkippedRowResponse.builder()
+                                .lineNumber(row.lineNumber())
+                                .transactionDate(row.transactionDate())
+                                .symbol(row.symbol())
+                                .transactionType(row.transactionType())
+                                .quantity(row.quantity())
+                                .pricePerUnit(row.pricePerUnit())
+                                .externalId(row.externalId())
+                                .reason("Already imported")
+                                .build());
+                    } else {
                         errors.add(new ImportErrorResponse(
                                 row.lineNumber(),
-                                "Duplicate transaction already exists for " + row.symbol() + " at " + row.transactionDate()
+                                "Conflict: trade ID '" + row.externalId() + "' already exists for "
+                                        + row.symbol() + " with different quantity, price, type, or date"
                         ));
-                        continue;
                     }
+                    continue;
                 }
             }
 
             validCandidateRows.add(row);
         }
 
-        // Sort chronologically for WAC & holdings simulation
+        // Detect newest-first exports (first row date after last row date) and reverse tie order on equal timestamps
+        boolean descendingFile = isDescendingFile(validCandidateRows);
         List<ParsedTransactionRow> sortedRows = validCandidateRows.stream()
                 .sorted(Comparator.comparing(ParsedTransactionRow::transactionDate)
-                        .thenComparingInt(ParsedTransactionRow::lineNumber))
+                        .thenComparingInt(row -> descendingFile ? -row.lineNumber() : row.lineNumber()))
                 .toList();
 
-        simulateHoldingsPerAsset(sortedRows, existingAssetsBySymbol, existingTxByAssetId, errors);
+        simulateHoldingsPerAsset(sortedRows, descendingFile, existingAssetsBySymbol, existingTxByAssetId, errors);
 
         errors.sort(Comparator.comparingInt(ImportErrorResponse::getLineNumber));
 
@@ -372,13 +404,17 @@ public class ImportService {
                     .fileName(fileName)
                     .totalRows(parsed.totalRows())
                     .validRows(survivingRows.size())
+                    .skippedCount(skippedRows.size())
                     .errorCount(errors.size())
                     .newAssets(newAssets)
                     .previewRows(previewRows)
+                    .skippedRows(skippedRows)
                     .errors(errors)
                     .committed(false)
                     .importBatchId(null)
                     .rowsImported(null)
+                    .rowsSkipped(skippedRows.size())
+                    .rowsErrored(errors.size())
                     .build();
         }
 
@@ -394,6 +430,8 @@ public class ImportService {
                 .fileName(fileName)
                 .rowsTotal(parsed.totalRows())
                 .rowsImported(survivingRows.size())
+                .rowsSkipped(skippedRows.size())
+                .rowsErrored(0)
                 .build());
 
         Map<String, Asset> assetsBySymbol = new HashMap<>(existingAssetsBySymbol);
@@ -435,7 +473,7 @@ public class ImportService {
                     .build();
 
             transactionService.recordImportedTransaction(
-                    asset, txReq, batch, row.externalId(), row.externalIdExplicit(), false
+                    asset, txReq, batch, row.externalId(), row.openingBalance(), false
             );
             affectedAssets.add(asset);
         }
@@ -448,13 +486,17 @@ public class ImportService {
                 .fileName(fileName)
                 .totalRows(parsed.totalRows())
                 .validRows(survivingRows.size())
+                .skippedCount(skippedRows.size())
                 .errorCount(0)
                 .newAssets(newAssets)
                 .previewRows(previewRows)
+                .skippedRows(skippedRows)
                 .errors(List.of())
                 .committed(true)
                 .importBatchId(batch.getId())
                 .rowsImported(survivingRows.size())
+                .rowsSkipped(skippedRows.size())
+                .rowsErrored(0)
                 .build();
     }
 
@@ -470,12 +512,24 @@ public class ImportService {
                         .fileName(batch.getFileName())
                         .rowsTotal(batch.getRowsTotal())
                         .rowsImported(batch.getRowsImported())
+                        .rowsSkipped(batch.getRowsSkipped() != null ? batch.getRowsSkipped() : 0)
+                        .rowsErrored(batch.getRowsErrored() != null ? batch.getRowsErrored() : 0)
                         .createdAt(batch.getCreatedAt())
                         .build())
                 .toList();
     }
 
+    private boolean isDescendingFile(List<ParsedTransactionRow> rows) {
+        if (rows.size() < 2) {
+            return false;
+        }
+        LocalDate firstDate = rows.get(0).transactionDate().toLocalDate();
+        LocalDate lastDate = rows.get(rows.size() - 1).transactionDate().toLocalDate();
+        return firstDate.isAfter(lastDate);
+    }
+
     private void simulateHoldingsPerAsset(List<ParsedTransactionRow> sortedRows,
+                                          boolean descendingFile,
                                           Map<String, Asset> existingAssetsBySymbol,
                                           Map<Long, List<Transaction>> existingTxByAssetId,
                                           List<ImportErrorResponse> errors) {
@@ -489,16 +543,31 @@ public class ImportService {
             Asset existingAsset = existingAssetsBySymbol.get(symbol);
             if (existingAsset != null) {
                 for (Transaction tx : existingTxByAssetId.getOrDefault(existingAsset.getId(), List.of())) {
-                    timeline.add(new SimEvent(-1, tx.getId(), tx.getTransactionDate(), tx.getTransactionType(), tx.getQuantity()));
+                    timeline.add(new SimEvent(
+                            -1,
+                            Integer.MIN_VALUE,
+                            tx.getId() != null ? tx.getId() : 0L,
+                            tx.getTransactionDate(),
+                            tx.getTransactionType(),
+                            tx.getQuantity()
+                    ));
                 }
             }
 
             for (ParsedTransactionRow row : entry.getValue()) {
-                timeline.add(new SimEvent(row.lineNumber(), Long.MAX_VALUE, row.transactionDate(), row.transactionType(), row.quantity()));
+                int tieBreaker = descendingFile ? -row.lineNumber() : row.lineNumber();
+                timeline.add(new SimEvent(
+                        row.lineNumber(),
+                        tieBreaker,
+                        Long.MAX_VALUE,
+                        row.transactionDate(),
+                        row.transactionType(),
+                        row.quantity()
+                ));
             }
 
             timeline.sort(Comparator.comparing(SimEvent::date)
-                    .thenComparingInt(SimEvent::lineNumber)
+                    .thenComparingInt(SimEvent::tieBreaker)
                     .thenComparingLong(SimEvent::dbId));
 
             BigDecimal runningQty = BigDecimal.ZERO;
@@ -590,6 +659,6 @@ public class ImportService {
                 .orElseThrow(() -> new PortfolioNotOwnedException("Portfolio not found with id: " + portfolioId));
     }
 
-    private record SimEvent(int lineNumber, long dbId, LocalDateTime date, TransactionType type, BigDecimal quantity) {
+    private record SimEvent(int lineNumber, int tieBreaker, long dbId, LocalDateTime date, TransactionType type, BigDecimal quantity) {
     }
 }

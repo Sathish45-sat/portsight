@@ -138,7 +138,7 @@ export const PortfolioImport = () => {
     Boolean(pendingCommit) &&
     Boolean(preview) &&
     preview.errorCount === 0 &&
-    preview.validRows > 0 &&
+    (preview.validRows > 0 || (preview.skippedCount ?? 0) > 0) &&
     !isPreviewing &&
     !isCommitting;
 
@@ -240,8 +240,17 @@ export const PortfolioImport = () => {
             </h2>
             <p className="text-sm text-ink">
               Imported <span className="font-medium tabular-nums">{commitResult.rowsImported}</span>{' '}
-              {commitResult.rowsImported === 1 ? 'entry' : 'entries'} from{' '}
-              <span className="font-medium">{commitResult.fileName}</span> (Batch #{commitResult.importBatchId}).
+              {commitResult.rowsImported === 1 ? 'entry' : 'entries'}
+              {(commitResult.rowsSkipped ?? commitResult.skippedCount ?? 0) > 0 && (
+                <>
+                  {' '}and skipped{' '}
+                  <span className="font-medium tabular-nums">
+                    {commitResult.rowsSkipped ?? commitResult.skippedCount}
+                  </span>{' '}
+                  already imported
+                </>
+              )}{' '}
+              from <span className="font-medium">{commitResult.fileName}</span> (Batch #{commitResult.importBatchId}).
             </p>
             {commitResult.newAssets?.length > 0 && (
               <p className="text-xs text-muted">
@@ -294,7 +303,9 @@ export const PortfolioImport = () => {
                   <tr className="border-b border-rule text-xs font-medium text-muted uppercase tracking-wider">
                     <th className="py-2.5 px-4">Batch</th>
                     <th className="py-2.5 px-4">Source / File name</th>
-                    <th className="py-2.5 px-4 text-right">Rows imported</th>
+                    <th className="py-2.5 px-4 text-right">Imported</th>
+                    <th className="py-2.5 px-4 text-right">Skipped</th>
+                    <th className="py-2.5 px-4 text-right">Errors</th>
                     <th className="py-2.5 px-4 text-right">Imported on</th>
                   </tr>
                 </thead>
@@ -303,8 +314,14 @@ export const PortfolioImport = () => {
                     <tr key={batch.id}>
                       <td className="py-2.5 px-4 tabular-nums text-muted">#{batch.id}</td>
                       <td className="py-2.5 px-4 font-medium text-ink">{batch.fileName}</td>
-                      <td className="py-2.5 px-4 text-right tabular-nums text-ink">
-                        {batch.rowsImported} / {batch.rowsTotal}
+                      <td className="py-2.5 px-4 text-right tabular-nums text-gain">
+                        {batch.rowsImported}
+                      </td>
+                      <td className="py-2.5 px-4 text-right tabular-nums text-muted">
+                        {batch.rowsSkipped ?? 0}
+                      </td>
+                      <td className="py-2.5 px-4 text-right tabular-nums text-muted">
+                        {batch.rowsErrored ?? 0}
                       </td>
                       <td className="py-2.5 px-4 text-right text-muted">
                         {formatDate(batch.createdAt)}

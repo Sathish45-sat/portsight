@@ -7,6 +7,10 @@ import org.junit.jupiter.api.Test;
 
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -146,6 +150,61 @@ class TemplateCsvParserTest {
         assertNotNull(row.symbol());
         assertTrue(row.symbol().length() <= 20);
         assertEquals(row.symbol(), reparsed.rows().get(0).symbol());
+    }
+
+    @Test
+    @DisplayName("Two near-identical mutual fund names (Direct vs Regular) derive distinct <=20 char symbols")
+    void parse_nearIdenticalFundNames_produceDistinctSymbols() {
+        String csv = "date,scheme_name,asset_type,type,units,nav\n"
+                + "2026-10-01,HDFC Mid-Cap Opportunities Fund Direct Growth,MUTUAL_FUND,BUY,10,180.00\n"
+                + "2026-10-01,HDFC Mid-Cap Opportunities Fund Regular Growth,MUTUAL_FUND,BUY,10,165.00\n";
+
+        CsvParseResult result = parser.parse(csv.getBytes(StandardCharsets.UTF_8));
+
+        assertEquals(2, result.rows().size());
+        assertTrue(result.errors().isEmpty());
+
+        String directSym = result.rows().get(0).symbol();
+        String regularSym = result.rows().get(1).symbol();
+        assertTrue(directSym.length() <= 20 && regularSym.length() <= 20);
+        assertNotEquals(directSym, regularSym);
+    }
+
+    @Test
+    @DisplayName("Identical rows without trade ID receive distinct #1 and #2 occurrence hashes and combine time column")
+    void parse_noExternalIdIdenticalRowsAndTimeColumn_assignsOccurrenceHashes() {
+        String csv = "date,time,symbol,assetType,type,quantity,price\n"
+                + "2026-10-01,09:30:00,INFY,STOCK,BUY,10,1500\n"
+                + "2026-10-01,09:30:00,INFY,STOCK,BUY,10,1500\n";
+
+        CsvParseResult result = parser.parse(csv.getBytes(StandardCharsets.UTF_8));
+
+        assertEquals(2, result.rows().size());
+        assertTrue(result.errors().isEmpty());
+        assertEquals(LocalDateTime.of(2026, 10, 1, 9, 30, 0), result.rows().get(0).transactionDate());
+        assertNotEquals(result.rows().get(0).externalId(), result.rows().get(1).externalId());
+
+        CsvParseResult reparsed = parser.parse(csv.getBytes(StandardCharsets.UTF_8));
+        assertEquals(result.rows().get(0).externalId(), reparsed.rows().get(0).externalId());
+        assertEquals(result.rows().get(1).externalId(), reparsed.rows().get(1).externalId());
+    }
+
+    @Test
+    @DisplayName("Future-date check compares date against today in IST using injected Clock")
+    void parse_futureDateCheck_usesIstClockDate() {
+        // 2026-10-15T18:30:00Z is 2026-10-16T00:00:00+05:30 (Oct 16 in IST, Oct 15 in UTC)
+        Clock fixedClock = Clock.fixed(Instant.parse("2026-10-15T18:30:00Z"), ZoneOffset.UTC);
+        TemplateCsvParser istParser = new TemplateCsvParser(fixedClock);
+
+        String csv = "date,symbol,assetType,type,quantity,price\n"
+                + "2026-10-16T14:00:00,INFY,STOCK,BUY,5,1500\n"
+                + "2026-10-17,INFY,STOCK,BUY,5,1500\n";
+
+        CsvParseResult result = istParser.parse(csv.getBytes(StandardCharsets.UTF_8));
+
+        assertEquals(1, result.rows().size(), "Same-day trade in IST must be accepted even when UTC clock is Oct 15");
+        assertEquals(1, result.errors().size(), "Tomorrow in IST (Oct 17) must be rejected as future");
+        assertEquals(3, result.errors().get(0).getLineNumber());
     }
 
     @Test

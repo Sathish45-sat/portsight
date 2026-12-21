@@ -20,6 +20,10 @@ public class Transaction {
     }
 
     public Transaction(Long id, Asset asset, TransactionType transactionType, BigDecimal quantity, BigDecimal pricePerUnit, LocalDateTime transactionDate, LocalDateTime createdAt, ImportBatch importBatch, String externalId) {
+        this(id, asset, transactionType, quantity, pricePerUnit, transactionDate, createdAt, importBatch, externalId, false);
+    }
+
+    public Transaction(Long id, Asset asset, TransactionType transactionType, BigDecimal quantity, BigDecimal pricePerUnit, LocalDateTime transactionDate, LocalDateTime createdAt, ImportBatch importBatch, String externalId, boolean openingBalance) {
         this.id = id;
         this.asset = asset;
         this.transactionType = transactionType;
@@ -29,6 +33,7 @@ public class Transaction {
         this.createdAt = createdAt;
         this.importBatch = importBatch;
         this.externalId = externalId;
+        this.openingBalance = openingBalance;
     }
 
     @Id
@@ -61,6 +66,10 @@ public class Transaction {
 
     @Column(name = "external_id", length = 128)
     private String externalId;
+
+    @Builder.Default
+    @Column(name = "is_opening_balance", nullable = false)
+    private boolean openingBalance = false;
 
     @PrePersist
     protected void onCreate() {

@@ -57,16 +57,29 @@ export const formatQuantity = (value) => {
   }).format(Number(value));
 };
 
+const MONTH_SHORT_NAMES = [
+  'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+  'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+];
+
 export const formatDate = (dateString) => {
   if (!dateString) return '—';
+  const raw = String(dateString).trim();
+  const isoPrefix = raw.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (isoPrefix) {
+    const year = isoPrefix[1];
+    const monthIndex = Number(isoPrefix[2]) - 1;
+    const day = isoPrefix[3];
+    if (monthIndex >= 0 && monthIndex < 12) {
+      return `${day} ${MONTH_SHORT_NAMES[monthIndex]} ${year}`;
+    }
+  }
   try {
-    const date = new Date(dateString);
+    const date = new Date(raw);
     if (isNaN(date.getTime())) return '—';
-    return new Intl.DateTimeFormat('en-IN', {
-      day: 'numeric',
-      month: 'short',
-      year: 'numeric',
-    }).format(date);
+    const day = String(date.getDate()).padStart(2, '0');
+    const month = MONTH_SHORT_NAMES[date.getMonth()];
+    return `${day} ${month} ${date.getFullYear()}`;
   } catch {
     return '—';
   }

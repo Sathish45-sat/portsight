@@ -34,7 +34,7 @@ class AnalyticsEngineTest {
     }
 
     @Test
-    @DisplayName("Testing Doc Scenario: BUY 100@100, BUY 50@120 -> avgBuyPrice = 106.67")
+    @DisplayName("Testing Doc Scenario: BUY 100@100, BUY 50@120 -> avgBuyPrice = 106.6667")
     void testWeightedAverageCost_multiBuy() {
         Transaction tx1 = Transaction.builder()
                 .transactionType(TransactionType.BUY)
@@ -51,11 +51,11 @@ class AnalyticsEngineTest {
                 .build();
 
         BigDecimal avgPrice = costStrategy.calculateAverageBuyPrice(List.of(tx1, tx2));
-        assertEquals(0, avgPrice.compareTo(new BigDecimal("106.67")), "Expected avgBuyPrice to be 106.67");
+        assertEquals(0, avgPrice.compareTo(new BigDecimal("106.6667")), "Expected avgBuyPrice to be 106.6667");
     }
 
     @Test
-    @DisplayName("Testing Doc Scenario: SELL 80@130 -> realizedProfit = 1866.40")
+    @DisplayName("Testing Doc Scenario: SELL 80@130 -> realizedProfit = 1866.67")
     void testWeightedAverageCost_sellRealizedProfit() {
         Transaction tx1 = Transaction.builder()
                 .transactionType(TransactionType.BUY)
@@ -79,7 +79,7 @@ class AnalyticsEngineTest {
                 .build();
 
         BigDecimal realizedProfit = costStrategy.calculateRealizedProfit(List.of(tx1, tx2, tx3));
-        assertEquals(0, realizedProfit.compareTo(new BigDecimal("1866.40")), "Expected realized profit to be 1866.40");
+        assertEquals(0, realizedProfit.compareTo(new BigDecimal("1866.67")), "Expected realized profit to be 1866.67");
     }
 
     @Test
@@ -185,17 +185,17 @@ class AnalyticsEngineTest {
                 .build();
 
         BigDecimal aaplAvgBuy = costStrategy.calculateAverageBuyPrice(List.of(aaplBuy1, aaplBuy2, aaplSell));
-        assertEquals(0, aaplAvgBuy.compareTo(new BigDecimal("106.67")));
+        assertEquals(0, aaplAvgBuy.compareTo(new BigDecimal("106.6667")));
 
         BigDecimal aaplRealized = costStrategy.calculateRealizedProfit(List.of(aaplBuy1, aaplBuy2, aaplSell));
-        assertEquals(0, aaplRealized.compareTo(new BigDecimal("1866.40")));
+        assertEquals(0, aaplRealized.compareTo(new BigDecimal("1866.67")));
 
         Asset aapl = Asset.builder()
                 .id(1L)
                 .symbol("AAPL")
                 .name("Apple Inc.")
                 .quantityHeld(new BigDecimal("70"))
-                .avgBuyPrice(aaplAvgBuy) // 106.67
+                .avgBuyPrice(aaplAvgBuy) // 106.6667
                 .currentPrice(new BigDecimal("150.00")) // Market Value = 10500.00
                 .build();
 
@@ -227,20 +227,20 @@ class AnalyticsEngineTest {
         assertEquals(0, totalValue.compareTo(new BigDecimal("15500.00")), "Total Value: 10500 + 5000 = 15500");
 
         BigDecimal totalCostBasis = valuationEngine.calculatePortfolioTotalInvestment(assets);
-        assertEquals(0, totalCostBasis.compareTo(new BigDecimal("11466.90")), "Total Cost Basis: 7466.90 + 4000 = 11466.90");
+        assertEquals(0, totalCostBasis.compareTo(new BigDecimal("11466.6690")), "Total Cost Basis: 7466.6690 + 4000 = 11466.6690");
 
         BigDecimal returnPct = valuationEngine.calculateReturnPercentage(totalValue, totalCostBasis);
-        assertEquals(0, returnPct.compareTo(new BigDecimal("35.17")), "Return %: (4033.10 / 11466.90) * 100 = 35.17%");
+        assertEquals(0, returnPct.compareTo(new BigDecimal("35.17")), "Return %: (4033.3310 / 11466.6690) * 100 = 35.17%");
 
         // 2. ProfitEngine Stack Verification
         BigDecimal totalUnrealized = profitEngine.calculatePortfolioUnrealizedProfit(assets);
-        assertEquals(0, totalUnrealized.compareTo(new BigDecimal("4033.10")), "Unrealized: 3033.10 + 1000 = 4033.10");
+        assertEquals(0, totalUnrealized.compareTo(new BigDecimal("4033.3310")), "Unrealized: 3033.3310 + 1000 = 4033.3310");
 
         BigDecimal totalRealized = profitEngine.calculateRealizedProfit(allTransactions);
-        assertEquals(0, totalRealized.compareTo(new BigDecimal("1866.40")), "Realized: 1866.40 + 0 = 1866.40");
+        assertEquals(0, totalRealized.compareTo(new BigDecimal("1866.67")), "Realized: 1866.67 + 0 = 1866.67");
 
         BigDecimal totalProfit = profitEngine.calculateTotalProfit(totalUnrealized, totalRealized);
-        assertEquals(0, totalProfit.compareTo(new BigDecimal("5899.50")), "Total Profit: 4033.10 + 1866.40 = 5899.50");
+        assertEquals(0, totalProfit.compareTo(new BigDecimal("5900.0010")), "Total Profit: 4033.3310 + 1866.67 = 5900.0010");
 
         // 3. AllocationEngine Stack Verification
         List<AssetAllocationResponse> allocations = allocationEngine.calculateAllocations(assets);
@@ -294,7 +294,7 @@ class AnalyticsEngineTest {
                 .transactionDate(baseTime.plusHours(2))
                 .build();
 
-        // Subsequent buy raises final avgBuyPrice of asset1 to 166.67,
+        // Subsequent buy raises final avgBuyPrice of asset1 to 166.6667,
         // which must NOT retroactively reduce realized profit from sell1 (5 * (120 - 100) = +100)
         Transaction buy2 = Transaction.builder()
                 .asset(asset1)
@@ -305,8 +305,8 @@ class AnalyticsEngineTest {
                 .build();
 
         BigDecimal singleAssetAvgBuy = costStrategy.calculateAverageBuyPrice(List.of(buy1, sell1, buy2));
-        assertEquals(0, singleAssetAvgBuy.compareTo(new BigDecimal("166.67")),
-                "Final avgBuyPrice after subsequent BUY should be 166.67");
+        assertEquals(0, singleAssetAvgBuy.compareTo(new BigDecimal("166.6667")),
+                "Final avgBuyPrice after subsequent BUY should be 166.6667");
 
         BigDecimal singleAssetRealized = costStrategy.calculateRealizedProfit(List.of(buy1, sell1, buy2));
         assertEquals(0, singleAssetRealized.compareTo(new BigDecimal("100.00")),

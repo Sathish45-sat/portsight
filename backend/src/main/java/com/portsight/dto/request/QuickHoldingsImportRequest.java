@@ -15,6 +15,9 @@ import java.util.List;
 public class QuickHoldingsImportRequest {
     private String sourceLabel;
 
+    @Builder.Default
+    private Boolean dayFirst = Boolean.TRUE;
+
     @NotEmpty(message = "At least one holding is required")
     private List<QuickHoldingRowRequest> holdings;
 }
