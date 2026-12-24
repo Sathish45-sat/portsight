@@ -19,3 +19,9 @@ spring:
 jwt:
   secret: VGVzdFNlY3JldEtleUZvclBvcnRTaWdodEludGVncmF0aW9uVGVzdHMxMjM0NTY3ODkw
   expiration-ms: 86400000
+
+app:
+  price-sync:
+    startup-catchup-enabled: false
+    stocks:
+      request-delay-ms: 0

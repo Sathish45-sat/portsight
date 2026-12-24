@@ -1,5 +1,6 @@
 package com.portsight.analytics;
 
+import com.portsight.PortsightApplication;
 import com.portsight.dto.response.AssetAllocationResponse;
 import com.portsight.dto.response.AssetHoldingResponse;
 import com.portsight.dto.response.AssetPerformanceResponse;
@@ -16,11 +17,13 @@ import com.portsight.repository.PortfolioRepository;
 import com.portsight.repository.PortfolioSnapshotRepository;
 import com.portsight.repository.TransactionRepository;
 import com.portsight.repository.UserRepository;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.security.core.userdetails.UsernameNotFoundException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
+import java.time.Clock;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.Optional;
@@ -37,6 +40,7 @@ public class DashboardAggregatorService {
     private final ProfitEngine profitEngine;
     private final AllocationEngine allocationEngine;
     private final PerformanceEngine performanceEngine;
+    private final Clock clock;
 
     public DashboardAggregatorService(PortfolioRepository portfolioRepository,
                                       AssetRepository assetRepository,
@@ -47,6 +51,22 @@ public class DashboardAggregatorService {
                                       ProfitEngine profitEngine,
                                       AllocationEngine allocationEngine,
                                       PerformanceEngine performanceEngine) {
+        this(portfolioRepository, assetRepository, transactionRepository, snapshotRepository, userRepository,
+                valuationEngine, profitEngine, allocationEngine, performanceEngine,
+                Clock.system(PortsightApplication.IST_ZONE));
+    }
+
+    @Autowired
+    public DashboardAggregatorService(PortfolioRepository portfolioRepository,
+                                      AssetRepository assetRepository,
+                                      TransactionRepository transactionRepository,
+                                      PortfolioSnapshotRepository snapshotRepository,
+                                      UserRepository userRepository,
+                                      ValuationEngine valuationEngine,
+                                      ProfitEngine profitEngine,
+                                      AllocationEngine allocationEngine,
+                                      PerformanceEngine performanceEngine,
+                                      Clock clock) {
         this.portfolioRepository = portfolioRepository;
         this.assetRepository = assetRepository;
         this.transactionRepository = transactionRepository;
@@ -56,6 +76,7 @@ public class DashboardAggregatorService {
         this.profitEngine = profitEngine;
         this.allocationEngine = allocationEngine;
         this.performanceEngine = performanceEngine;
+        this.clock = clock;
     }
 
     @Transactional(readOnly = true)
@@ -74,13 +95,14 @@ public class DashboardAggregatorService {
         BigDecimal totalInvestment = valuationEngine.calculatePortfolioTotalInvestment(assets);
         BigDecimal totalReturnPercentage = valuationEngine.calculateReturnPercentage(totalPortfolioValue, totalInvestment);
 
-        // 2. Daily Change metrics (wired to snapshot repository)
-        LocalDate yesterday = LocalDate.now().minusDays(1);
-        Optional<PortfolioSnapshot> yesterdaySnapshot = snapshotRepository.findByPortfolioIdAndSnapshotDate(portfolioId, yesterday);
-        BigDecimal yesterdayValue = yesterdaySnapshot.map(PortfolioSnapshot::getCurrentValue).orElse(null);
+        // 2. Daily Change metrics (latest snapshot strictly before today in IST, resilient to missed nights)
+        LocalDate todayIst = LocalDate.now(clock.withZone(PortsightApplication.IST_ZONE));
+        Optional<PortfolioSnapshot> previousSnapshot = snapshotRepository
+                .findTopByPortfolioIdAndSnapshotDateBeforeOrderBySnapshotDateDesc(portfolioId, todayIst);
+        BigDecimal previousValue = previousSnapshot.map(PortfolioSnapshot::getCurrentValue).orElse(null);
 
-        BigDecimal dailyChange = yesterdayValue != null ? valuationEngine.calculateDailyChange(totalPortfolioValue, yesterdayValue) : null;
-        BigDecimal dailyChangePercentage = yesterdayValue != null ? valuationEngine.calculateDailyChangePercentage(totalPortfolioValue, yesterdayValue) : null;
+        BigDecimal dailyChange = previousValue != null ? valuationEngine.calculateDailyChange(totalPortfolioValue, previousValue) : null;
+        BigDecimal dailyChangePercentage = previousValue != null ? valuationEngine.calculateDailyChangePercentage(totalPortfolioValue, previousValue) : null;
 
         // 3. Profit metrics
         BigDecimal totalUnrealizedProfit = profitEngine.calculatePortfolioUnrealizedProfit(assets);

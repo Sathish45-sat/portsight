@@ -1,5 +1,6 @@
 package com.portsight.analytics;
 
+import com.portsight.PortsightApplication;
 import com.portsight.analytics.costbasis.WeightedAverageCostStrategy;
 import com.portsight.dto.response.DashboardResponse;
 import com.portsight.entity.Asset;
@@ -20,7 +21,10 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.math.BigDecimal;
+import java.time.Clock;
+import java.time.Instant;
 import java.time.LocalDate;
+import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Optional;
 
@@ -29,6 +33,11 @@ import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
 class DashboardAggregatorServiceTest {
+
+    private static final Clock FIXED_IST_CLOCK = Clock.fixed(
+            Instant.parse("2026-12-24T06:00:00Z"),
+            PortsightApplication.IST_ZONE
+    );
 
     @Mock
     private PortfolioRepository portfolioRepository;
@@ -45,6 +54,7 @@ class DashboardAggregatorServiceTest {
 
     private User user;
     private Portfolio portfolio;
+    private LocalDate todayIst;
 
     @BeforeEach
     void setUp() {
@@ -62,11 +72,13 @@ class DashboardAggregatorServiceTest {
                 valuationEngine,
                 profitEngine,
                 allocationEngine,
-                performanceEngine
+                performanceEngine,
+                FIXED_IST_CLOCK
         );
 
         user = User.builder().id(1L).email("alice@example.com").passwordHash("hash").build();
         portfolio = Portfolio.builder().id(10L).user(user).name("Core Portfolio").build();
+        todayIst = LocalDate.now(FIXED_IST_CLOCK);
 
         when(userRepository.findByEmail("alice@example.com")).thenReturn(Optional.of(user));
         when(portfolioRepository.findByIdAndUserId(10L, 1L)).thenReturn(Optional.of(portfolio));
@@ -77,7 +89,7 @@ class DashboardAggregatorServiceTest {
     void getDashboard_emptyPortfolio_noExceptionsOrDivisionByZero() {
         when(assetRepository.findByPortfolioId(10L)).thenReturn(List.of());
         when(transactionRepository.findByAssetPortfolioId(10L)).thenReturn(List.of());
-        when(snapshotRepository.findByPortfolioIdAndSnapshotDate(10L, LocalDate.now().minusDays(1)))
+        when(snapshotRepository.findTopByPortfolioIdAndSnapshotDateBeforeOrderBySnapshotDateDesc(10L, todayIst))
                 .thenReturn(Optional.empty());
         when(snapshotRepository.findByPortfolioIdOrderBySnapshotDateAsc(10L)).thenReturn(List.of());
 
@@ -102,7 +114,7 @@ class DashboardAggregatorServiceTest {
     }
 
     @Test
-    @DisplayName("Zero investment and zero yesterday snapshot avoid division by zero")
+    @DisplayName("Zero investment and zero prior snapshot avoid division by zero")
     void getDashboard_zeroInvestmentAndZeroSnapshot_noDivisionByZero() {
         Asset zeroHoldingAsset = Asset.builder()
                 .id(100L)
@@ -115,7 +127,7 @@ class DashboardAggregatorServiceTest {
                 .quantityHeld(BigDecimal.ZERO)
                 .build();
 
-        LocalDate yesterday = LocalDate.now().minusDays(1);
+        LocalDate yesterday = todayIst.minusDays(1);
         PortfolioSnapshot zeroSnapshot = PortfolioSnapshot.builder()
                 .id(1L)
                 .portfolio(portfolio)
@@ -127,7 +139,7 @@ class DashboardAggregatorServiceTest {
 
         when(assetRepository.findByPortfolioId(10L)).thenReturn(List.of(zeroHoldingAsset));
         when(transactionRepository.findByAssetPortfolioId(10L)).thenReturn(List.of());
-        when(snapshotRepository.findByPortfolioIdAndSnapshotDate(10L, yesterday))
+        when(snapshotRepository.findTopByPortfolioIdAndSnapshotDateBeforeOrderBySnapshotDateDesc(10L, todayIst))
                 .thenReturn(Optional.of(zeroSnapshot));
         when(snapshotRepository.findByPortfolioIdOrderBySnapshotDateAsc(10L))
                 .thenReturn(List.of(zeroSnapshot));
@@ -151,8 +163,8 @@ class DashboardAggregatorServiceTest {
     }
 
     @Test
-    @DisplayName("Single snapshot from yesterday computes daily change cleanly")
-    void getDashboard_singleYesterdaySnapshot_computesDailyChange() {
+    @DisplayName("Snapshot lookup uses latest prior snapshot even when yesterday was missed by a sleeping host")
+    void getDashboard_missedYesterdaySnapshot_usesLatestPriorSnapshotForDailyChange() {
         Asset asset = Asset.builder()
                 .id(101L)
                 .portfolio(portfolio)
@@ -164,22 +176,22 @@ class DashboardAggregatorServiceTest {
                 .quantityHeld(new BigDecimal("10"))
                 .build();
 
-        LocalDate yesterday = LocalDate.now().minusDays(1);
-        PortfolioSnapshot singleSnapshot = PortfolioSnapshot.builder()
+        LocalDate threeDaysAgo = todayIst.minusDays(3);
+        PortfolioSnapshot priorSnapshot = PortfolioSnapshot.builder()
                 .id(2L)
                 .portfolio(portfolio)
                 .totalInvestment(new BigDecimal("10000.00"))
                 .currentValue(new BigDecimal("10000.00"))
                 .profitLoss(BigDecimal.ZERO)
-                .snapshotDate(yesterday)
+                .snapshotDate(threeDaysAgo)
                 .build();
 
         when(assetRepository.findByPortfolioId(10L)).thenReturn(List.of(asset));
         when(transactionRepository.findByAssetPortfolioId(10L)).thenReturn(List.of());
-        when(snapshotRepository.findByPortfolioIdAndSnapshotDate(10L, yesterday))
-                .thenReturn(Optional.of(singleSnapshot));
+        when(snapshotRepository.findTopByPortfolioIdAndSnapshotDateBeforeOrderBySnapshotDateDesc(10L, todayIst))
+                .thenReturn(Optional.of(priorSnapshot));
         when(snapshotRepository.findByPortfolioIdOrderBySnapshotDateAsc(10L))
-                .thenReturn(List.of(singleSnapshot));
+                .thenReturn(List.of(priorSnapshot));
 
         DashboardResponse response = dashboardService.getDashboard(10L, "alice@example.com");
 

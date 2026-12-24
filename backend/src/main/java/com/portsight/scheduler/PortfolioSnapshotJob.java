@@ -1,5 +1,6 @@
 package com.portsight.scheduler;
 
+import com.portsight.PortsightApplication;
 import com.portsight.analytics.ProfitEngine;
 import com.portsight.analytics.ValuationEngine;
 import com.portsight.entity.Asset;
@@ -12,11 +13,13 @@ import com.portsight.repository.PortfolioSnapshotRepository;
 import com.portsight.repository.TransactionRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
+import java.time.Clock;
 import java.time.LocalDate;
 import java.util.List;
 
@@ -31,6 +34,7 @@ public class PortfolioSnapshotJob {
     private final PortfolioSnapshotRepository snapshotRepository;
     private final ValuationEngine valuationEngine;
     private final ProfitEngine profitEngine;
+    private final Clock clock;
 
     public PortfolioSnapshotJob(PortfolioRepository portfolioRepository,
                                 AssetRepository assetRepository,
@@ -38,20 +42,33 @@ public class PortfolioSnapshotJob {
                                 PortfolioSnapshotRepository snapshotRepository,
                                 ValuationEngine valuationEngine,
                                 ProfitEngine profitEngine) {
+        this(portfolioRepository, assetRepository, transactionRepository, snapshotRepository,
+                valuationEngine, profitEngine, Clock.system(PortsightApplication.IST_ZONE));
+    }
+
+    @Autowired
+    public PortfolioSnapshotJob(PortfolioRepository portfolioRepository,
+                                AssetRepository assetRepository,
+                                TransactionRepository transactionRepository,
+                                PortfolioSnapshotRepository snapshotRepository,
+                                ValuationEngine valuationEngine,
+                                ProfitEngine profitEngine,
+                                Clock clock) {
         this.portfolioRepository = portfolioRepository;
         this.assetRepository = assetRepository;
         this.transactionRepository = transactionRepository;
         this.snapshotRepository = snapshotRepository;
         this.valuationEngine = valuationEngine;
         this.profitEngine = profitEngine;
+        this.clock = clock;
     }
 
     /**
-     * Runs every midnight (00:00:00) server time to snapshot the day just closed.
+     * Runs daily at 00:15 IST (after late MF NAV retries) to snapshot the day just closed.
      */
-    @Scheduled(cron = "0 0 0 * * *")
+    @Scheduled(cron = "0 15 0 * * *", zone = "Asia/Kolkata")
     public void generateDailySnapshots() {
-        LocalDate closedDate = LocalDate.now().minusDays(1);
+        LocalDate closedDate = LocalDate.now(clock.withZone(PortsightApplication.IST_ZONE)).minusDays(1);
         log.info("Starting daily portfolio snapshot generation for closed date: {}", closedDate);
         generateSnapshotsForDate(closedDate);
         log.info("Completed daily portfolio snapshot generation.");

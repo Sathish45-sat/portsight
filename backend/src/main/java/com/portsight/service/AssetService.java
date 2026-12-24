@@ -1,23 +1,28 @@
 package com.portsight.service;
 
+import com.portsight.PortsightApplication;
 import com.portsight.dto.request.AssetRequest;
 import com.portsight.dto.request.PriceUpdateRequest;
 import com.portsight.dto.response.AssetResponse;
 import com.portsight.entity.Asset;
 import com.portsight.entity.Portfolio;
+import com.portsight.entity.PriceMode;
+import com.portsight.entity.PriceSource;
 import com.portsight.entity.User;
 import com.portsight.exception.AssetNotFoundException;
 import com.portsight.exception.DuplicateAssetException;
 import com.portsight.exception.PortfolioNotOwnedException;
 import com.portsight.mapper.AssetMapper;
-import com.portsight.price.PriceProvider;
 import com.portsight.repository.AssetRepository;
 import com.portsight.repository.PortfolioRepository;
 import com.portsight.repository.UserRepository;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.security.core.userdetails.UsernameNotFoundException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Clock;
+import java.time.LocalDateTime;
 import java.util.List;
 
 @Service
@@ -26,19 +31,28 @@ public class AssetService {
     private final AssetRepository assetRepository;
     private final PortfolioRepository portfolioRepository;
     private final UserRepository userRepository;
-    private final PriceProvider priceProvider;
     private final AssetMapper assetMapper;
+    private final Clock clock;
 
     public AssetService(AssetRepository assetRepository,
                         PortfolioRepository portfolioRepository,
                         UserRepository userRepository,
-                        PriceProvider priceProvider,
                         AssetMapper assetMapper) {
+        this(assetRepository, portfolioRepository, userRepository, assetMapper,
+                Clock.system(PortsightApplication.IST_ZONE));
+    }
+
+    @Autowired
+    public AssetService(AssetRepository assetRepository,
+                        PortfolioRepository portfolioRepository,
+                        UserRepository userRepository,
+                        AssetMapper assetMapper,
+                        Clock clock) {
         this.assetRepository = assetRepository;
         this.portfolioRepository = portfolioRepository;
         this.userRepository = userRepository;
-        this.priceProvider = priceProvider;
         this.assetMapper = assetMapper;
+        this.clock = clock;
     }
 
     @Transactional
@@ -84,15 +98,17 @@ public class AssetService {
     public AssetResponse updatePrice(Long id, PriceUpdateRequest request, String userEmail) {
         User user = getUserByEmail(userEmail);
 
-        // Verify ownership through user id
         Asset asset = assetRepository.findByIdAndPortfolio_User_Id(id, user.getId())
                 .orElseThrow(() -> new AssetNotFoundException("Asset not found with id: " + id));
 
-        // Delegate to PriceProvider seam (never touches currentPrice directly)
-        priceProvider.updatePrice(id, request.getPrice());
-
+        LocalDateTime nowIst = LocalDateTime.now(clock.withZone(PortsightApplication.IST_ZONE));
         asset.setCurrentPrice(request.getPrice());
-        return assetMapper.toResponse(asset);
+        asset.setPriceSource(PriceSource.MANUAL);
+        asset.setPriceMode(PriceMode.MANUAL);
+        asset.setPriceUpdatedAt(nowIst);
+
+        Asset saved = assetRepository.save(asset);
+        return assetMapper.toResponse(saved);
     }
 
     /**

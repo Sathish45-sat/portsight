@@ -1,36 +1,24 @@
 package com.portsight.price;
 
-import com.portsight.entity.Asset;
-import com.portsight.repository.AssetRepository;
-import jakarta.persistence.EntityNotFoundException;
-import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
+import com.portsight.entity.AssetType;
+import org.springframework.stereotype.Component;
 
-import java.math.BigDecimal;
+import java.util.List;
+import java.util.Map;
 
-@Service
+/**
+ * Fallback marker provider for manually priced assets. Never fetches external quotes.
+ */
+@Component
 public class ManualPriceProvider implements PriceProvider {
 
-    private final AssetRepository assetRepository;
-
-    public ManualPriceProvider(AssetRepository assetRepository) {
-        this.assetRepository = assetRepository;
+    @Override
+    public boolean supports(AssetType assetType) {
+        return false;
     }
 
     @Override
-    @Transactional(readOnly = true)
-    public BigDecimal getCurrentPrice(Long assetId) {
-        return assetRepository.findById(assetId)
-                .map(Asset::getCurrentPrice)
-                .orElseThrow(() -> new EntityNotFoundException("Asset not found with id: " + assetId));
-    }
-
-    @Override
-    @Transactional
-    public void updatePrice(Long assetId, BigDecimal newPrice) {
-        Asset asset = assetRepository.findById(assetId)
-                .orElseThrow(() -> new EntityNotFoundException("Asset not found with id: " + assetId));
-        asset.setCurrentPrice(newPrice);
-        assetRepository.save(asset);
+    public Map<String, PriceQuote> fetchQuotes(List<String> providerSymbols) {
+        return Map.of();
     }
 }

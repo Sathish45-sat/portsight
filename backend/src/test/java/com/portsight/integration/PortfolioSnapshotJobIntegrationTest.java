@@ -21,8 +21,11 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.context.ActiveProfiles;
 
 import java.math.BigDecimal;
+import java.time.Clock;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.ZoneOffset;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -43,6 +46,10 @@ class PortfolioSnapshotJobIntegrationTest {
     private PortfolioRepository portfolioRepository;
     @Autowired
     private UserRepository userRepository;
+    @Autowired
+    private com.portsight.analytics.ValuationEngine valuationEngine;
+    @Autowired
+    private com.portsight.analytics.ProfitEngine profitEngine;
 
     private Portfolio populatedPortfolio;
     private Portfolio emptyPortfolio;
@@ -121,5 +128,23 @@ class PortfolioSnapshotJobIntegrationTest {
         assertEquals(0, emptySnap.getTotalInvestment().compareTo(BigDecimal.ZERO));
         assertEquals(0, emptySnap.getCurrentValue().compareTo(BigDecimal.ZERO));
         assertEquals(0, emptySnap.getProfitLoss().compareTo(BigDecimal.ZERO));
+    }
+
+    @Test
+    @DisplayName("Snapshot job uses IST date boundary when server Clock is in UTC")
+    void generateDailySnapshots_fixedIstBoundary_usesIstClosedDate() {
+        // 2026-10-15T18:45:00Z = 2026-10-16T00:15:00+05:30 -> closed day in IST is 2026-10-15
+        Clock istBoundaryClock = Clock.fixed(Instant.parse("2026-10-15T18:45:00Z"), ZoneOffset.UTC);
+        PortfolioSnapshotJob fixedJob = new PortfolioSnapshotJob(
+                portfolioRepository, assetRepository, transactionRepository,
+                snapshotRepository, valuationEngine, profitEngine, istBoundaryClock
+        );
+
+        fixedJob.generateDailySnapshots();
+
+        assertTrue(snapshotRepository.existsByPortfolioIdAndSnapshotDate(
+                populatedPortfolio.getId(), LocalDate.of(2026, 10, 15)));
+        assertFalse(snapshotRepository.existsByPortfolioIdAndSnapshotDate(
+                populatedPortfolio.getId(), LocalDate.of(2026, 10, 14)));
     }
 }
