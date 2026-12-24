@@ -15,6 +15,8 @@ import com.portsight.entity.Asset;
 import com.portsight.entity.AssetType;
 import com.portsight.entity.ImportBatch;
 import com.portsight.entity.Portfolio;
+import com.portsight.entity.PriceMode;
+import com.portsight.entity.PriceSource;
 import com.portsight.entity.Transaction;
 import com.portsight.entity.TransactionType;
 import com.portsight.entity.User;
@@ -437,8 +439,11 @@ public class ImportService {
         Map<String, Asset> assetsBySymbol = new HashMap<>(existingAssetsBySymbol);
         Set<Asset> affectedAssets = new LinkedHashSet<>();
 
+        LocalDateTime nowIst = LocalDateTime.now(clock.withZone(PortsightApplication.IST_ZONE));
+
         for (ParsedTransactionRow row : survivingRows) {
             Asset asset = assetsBySymbol.get(row.symbol());
+            boolean hasPositivePrice = row.currentPrice() != null && row.currentPrice().compareTo(BigDecimal.ZERO) > 0;
             if (asset == null) {
                 asset = assetRepository.save(Asset.builder()
                         .portfolio(portfolio)
@@ -448,6 +453,9 @@ public class ImportService {
                         .currentPrice(row.currentPrice() != null ? row.currentPrice() : BigDecimal.ZERO)
                         .avgBuyPrice(BigDecimal.ZERO)
                         .quantityHeld(BigDecimal.ZERO)
+                        .priceMode(PriceMode.MANUAL)
+                        .priceSource(PriceSource.MANUAL)
+                        .priceUpdatedAt(hasPositivePrice ? nowIst : null)
                         .build());
                 assetsBySymbol.put(row.symbol(), asset);
             } else if (rejectExistingTransactions) {
@@ -456,8 +464,11 @@ public class ImportService {
                     asset.setName(row.assetName());
                     updated = true;
                 }
-                if (row.currentPrice() != null && row.currentPrice().compareTo(BigDecimal.ZERO) > 0) {
+                if (hasPositivePrice) {
                     asset.setCurrentPrice(row.currentPrice());
+                    asset.setPriceMode(PriceMode.MANUAL);
+                    asset.setPriceSource(PriceSource.MANUAL);
+                    asset.setPriceUpdatedAt(nowIst);
                     updated = true;
                 }
                 if (updated) {

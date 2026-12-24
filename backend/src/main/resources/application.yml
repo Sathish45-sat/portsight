@@ -26,6 +26,21 @@ jwt:
 app:
   cors:
     allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:5173,http://127.0.0.1:5173}
+  price-sync:
+    startup-catchup-enabled: ${PRICE_SYNC_STARTUP_CATCHUP_ENABLED:true}
+    mutual-funds:
+      enabled: ${PRICE_SYNC_MF_ENABLED:true}
+      amfi-url: ${PRICE_SYNC_AMFI_URL:https://www.amfiindia.com/spages/NAVAll.txt}
+      cache-ttl-minutes: 30
+    stocks:
+      enabled: ${PRICE_SYNC_STOCKS_ENABLED:true}
+      yahoo-chart-base-url: ${PRICE_SYNC_YAHOO_URL:https://query1.finance.yahoo.com/v8/finance/chart}
+      request-delay-ms: ${PRICE_SYNC_STOCKS_DELAY_MS:250}
+      max-batch-size: ${PRICE_SYNC_STOCKS_MAX_BATCH:50}
+    http:
+      connect-timeout-ms: 4000
+      read-timeout-ms: 6000
+      user-agent: "PortSight-Portfolio-Tracker/1.1 (+https://github.com/Sathish45-sat/portsight)"
 
 server:
   port: ${PORT:8080}

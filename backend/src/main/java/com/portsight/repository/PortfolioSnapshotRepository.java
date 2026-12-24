@@ -13,6 +13,9 @@ public interface PortfolioSnapshotRepository extends JpaRepository<PortfolioSnap
 
     Optional<PortfolioSnapshot> findByPortfolioIdAndSnapshotDate(Long portfolioId, LocalDate snapshotDate);
 
+    Optional<PortfolioSnapshot> findTopByPortfolioIdAndSnapshotDateBeforeOrderBySnapshotDateDesc(
+            Long portfolioId, LocalDate snapshotDate);
+
     List<PortfolioSnapshot> findByPortfolioIdOrderBySnapshotDateAsc(Long portfolioId);
 
     boolean existsByPortfolioIdAndSnapshotDate(Long portfolioId, LocalDate snapshotDate);
