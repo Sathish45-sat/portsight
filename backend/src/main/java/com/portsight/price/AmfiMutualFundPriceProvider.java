@@ -72,7 +72,7 @@ public class AmfiMutualFundPriceProvider implements PriceProvider {
         }
         CachedCatalog catalog;
         try {
-            catalog = getOrDownloadCatalog(true);
+            catalog = getOrDownloadCatalog(false);
         } catch (Exception ex) {
             log.warn("Failed to download/parse AMFI NAVAll.txt from {}: {}", amfiUrl, ex.getMessage());
             return Map.of();

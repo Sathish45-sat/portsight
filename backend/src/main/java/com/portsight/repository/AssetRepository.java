@@ -47,4 +47,26 @@ public interface AssetRepository extends JpaRepository<Asset, Long> {
                               @Param("price") BigDecimal price,
                               @Param("source") PriceSource source,
                               @Param("asOf") LocalDateTime asOf);
+
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("UPDATE Asset a SET a.providerSymbol = :providerSymbol, a.priceMode = com.portsight.entity.PriceMode.AUTO, " +
+            "a.currentPrice = :price, a.priceSource = :source, a.priceUpdatedAt = :asOf WHERE a.id = :id")
+    int linkAndUpdatePrice(@Param("id") Long id,
+                           @Param("providerSymbol") String providerSymbol,
+                           @Param("price") BigDecimal price,
+                           @Param("source") PriceSource source,
+                           @Param("asOf") LocalDateTime asOf);
+
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("UPDATE Asset a SET a.currentPrice = :price, a.priceSource = :source, a.priceUpdatedAt = :asOf WHERE a.id = :id")
+    int updateManualRefreshPriceById(@Param("id") Long id,
+                                     @Param("price") BigDecimal price,
+                                     @Param("source") PriceSource source,
+                                     @Param("asOf") LocalDateTime asOf);
+
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("UPDATE Asset a SET a.priceMode = :mode, a.priceSource = :source WHERE a.id = :id")
+    int updatePriceModeById(@Param("id") Long id,
+                            @Param("mode") PriceMode mode,
+                            @Param("source") PriceSource source);
 }

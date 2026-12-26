@@ -266,7 +266,9 @@ Wildcard origins (`*`) will silently break JWT-authenticated requests in most br
 ## B.7 Post-Deployment Verification
 
 - [x] Full user flow works on the live URL (`https://portsightt.netlify.app`): register → login → create portfolio → add asset → BUY/SELL → dashboard renders correctly
-- [ ] Nightly `PortfolioSnapshotJob` fires on the deployed instance (check platform logs after midnight UTC, or verify on next day)
+- [x] **Sleeping Free-Tier Host Behavior (v1.1):** Render's free tier spins down after ~15 minutes of inactivity, so scheduled `@Scheduled` runs (`PortfolioSnapshotJob` at `00:15 IST` and market-hour/evening price syncs) do not fire while asleep. To tolerate missed runs safely:
+  - On wake/startup, `PriceSyncScheduler` runs an `@Async` single-flight catch-up sync for any stale `AUTO` assets without blocking startup health checks.
+  - `DashboardAggregatorService` computes Daily Change against the **latest prior snapshot strictly before today (`Asia/Kolkata`)** instead of requiring yesterday's exact date, preventing missing Daily Change (`—`) after skipped nights without fabricating historical snapshot rows.
 - [x] Swagger UI is reachable and reflects the live API (`https://portsight-backend-2061.onrender.com/swagger-ui.html`)
 - [x] README updated with the live demo link
 

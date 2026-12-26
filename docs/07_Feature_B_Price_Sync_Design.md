@@ -1,6 +1,6 @@
 # Feature B — Automatic Price Sync (Design Note)
 
-**Status:** Part 1 In Progress (`feature/price-sync`)  
+**Status:** Parts 1 & 2 Implemented on `feature/price-sync`  
 **Companion to:** `05_V2_Implementation_Guide.md` (Section 5)
 
 ---
@@ -53,3 +53,16 @@ CREATE INDEX idx_assets_price_mode_type ON assets(price_mode, asset_type);
 - Saved Yahoo Finance JSON fixture tests (`INR` valid quote, empty chart result, `null`/zero price, non-`INR` currency rejection, `PRICE_SYNC_STOCKS_ENABLED=false` kill switch).
 - `PriceSyncService` tests: symbol deduplication across multiple users/assets, partial batch failures preserving last-known prices, `MANUAL` isolation, and concurrent `PriceSyncService` + `TransactionService` (`@Version`) execution.
 - Fixed-`Clock` tests for 4-day stock / 3-day fund staleness, `PortfolioSnapshotJob` IST boundary, and `DashboardAggregatorService` prior-snapshot lookup after missed nights.
+
+---
+
+## 5. Part 2 APIs & Frontend UX
+
+| Method | Path | Behavior |
+|---|---|---|
+| `GET` | `/api/prices/search?q=...&assetType=MUTUAL_FUND\|STOCK` | Searches AMFI `NAVAll.txt` (scheme code, ISIN, or name showing plan/option/NAV/date) or checks Yahoo NSE/BSE tickers |
+| `PUT` | `/api/assets/{id}/provider-symbol` | Verifies live `INR` quote first; links `providerSymbol`, sets `priceMode=AUTO`, and stores quote |
+| `POST` | `/api/assets/{id}/price/refresh` | Per-user sliding-window rate-limited (`429`) manual refresh; returns `503` while preserving prior price if upstream fails |
+| `PUT` | `/api/assets/{id}/price-mode` | Switches an asset between `AUTO` and `MANUAL` (`400` if `AUTO` requested on unlinked asset) |
+
+- **Frontend (`LinkPriceModal.jsx`, `PortfolioDetail.jsx`, `Dashboard.jsx`):** Explicit link confirmation modal displaying matched name/plan/option/price/as-of date, `AUTO` (`as of <date>` + `Stale` badge) vs `MANUAL` (`Set manually on <date>`), inline refresh/mode controls, and `45s` `Dashboard` polling while visible (`document.visibilityState === 'visible'`).

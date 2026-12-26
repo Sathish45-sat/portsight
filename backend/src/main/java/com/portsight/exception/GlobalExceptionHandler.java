@@ -217,5 +217,29 @@ public class GlobalExceptionHandler {
         return ResponseEntity.status(HttpStatus.valueOf(413)).body(error);
     }
 
+    // 429: Manual price refresh rate limit exceeded
+    @ExceptionHandler(RateLimitExceededException.class)
+    public ResponseEntity<ErrorResponse> handleRateLimitExceeded(
+            RateLimitExceededException ex, HttpServletRequest request) {
+        ErrorResponse error = ErrorResponse.builder()
+                .status(429)
+                .error("Too Many Requests")
+                .message(ex.getMessage())
+                .path(request.getRequestURI())
+                .build();
+        return ResponseEntity.status(HttpStatus.valueOf(429)).body(error);
+    }
 
+    // 503: Upstream price provider temporarily unavailable
+    @ExceptionHandler(PriceSourceUnavailableException.class)
+    public ResponseEntity<ErrorResponse> handlePriceSourceUnavailable(
+            PriceSourceUnavailableException ex, HttpServletRequest request) {
+        ErrorResponse error = ErrorResponse.builder()
+                .status(HttpStatus.SERVICE_UNAVAILABLE.value())
+                .error("Service Unavailable")
+                .message(ex.getMessage())
+                .path(request.getRequestURI())
+                .build();
+        return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(error);
+    }
 }

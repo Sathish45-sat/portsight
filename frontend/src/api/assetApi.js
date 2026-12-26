@@ -28,6 +28,32 @@ export const assetApi = {
     return response.data;
   },
 
+  searchPrices: async (query, assetType) => {
+    const response = await axiosInstance.get('/api/prices/search', {
+      params: { q: query, assetType },
+    });
+    return response.data;
+  },
+
+  linkProviderSymbol: async (assetId, providerSymbol) => {
+    const response = await axiosInstance.put(`/api/assets/${assetId}/provider-symbol`, {
+      providerSymbol,
+    });
+    return response.data;
+  },
+
+  refreshPrice: async (assetId) => {
+    const response = await axiosInstance.post(`/api/assets/${assetId}/price/refresh`);
+    return response.data;
+  },
+
+  updatePriceMode: async (assetId, priceMode) => {
+    const response = await axiosInstance.put(`/api/assets/${assetId}/price-mode`, {
+      priceMode,
+    });
+    return response.data;
+  },
+
   remove: async (assetId) => {
     const response = await axiosInstance.delete(`/api/assets/${assetId}`);
     return response.data;

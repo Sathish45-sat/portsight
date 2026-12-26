@@ -47,9 +47,26 @@ export const useAssets = (portfolioId) => {
     return updated;
   };
 
+  const linkProviderSymbol = async (assetId, providerSymbol) => {
+    const updated = await assetApi.linkProviderSymbol(assetId, providerSymbol);
+    await fetchAssets();
+    return updated;
+  };
+
+  const refreshPrice = async (assetId) => {
+    const updated = await assetApi.refreshPrice(assetId);
+    await fetchAssets();
+    return updated;
+  };
+
+  const updatePriceMode = async (assetId, priceMode) => {
+    const updated = await assetApi.updatePriceMode(assetId, priceMode);
+    await fetchAssets();
+    return updated;
+  };
+
   const removeAsset = async (assetId) => {
     const result = await assetApi.remove(assetId);
-    // Clean up cached transactions for deleted asset
     setTransactionsByAsset((prev) => {
       const next = { ...prev };
       delete next[assetId];
@@ -102,8 +119,6 @@ export const useAssets = (portfolioId) => {
 
   const recordTransaction = async (assetId, data) => {
     const result = await transactionApi.create(assetId, data);
-    // Refetch the assets list so quantityHeld and avgBuyPrice update immediately,
-    // and refetch the history for this asset.
     await Promise.all([fetchAssets(), fetchTransactions(assetId)]);
     return result;
   };
@@ -115,6 +130,9 @@ export const useAssets = (portfolioId) => {
     fetchAssets,
     createAsset,
     updatePrice,
+    linkProviderSymbol,
+    refreshPrice,
+    updatePriceMode,
     removeAsset,
     transactionsByAsset,
     fetchTransactions,

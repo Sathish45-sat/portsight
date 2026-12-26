@@ -221,10 +221,10 @@ export const Dashboard = () => {
                 </span>
 
                 <div className="flex items-center gap-4 text-sm font-medium">
-                  {/* Today's Change: Empty until 2 snapshots exist. Show "—" instead of ₹0.00 */}
+                  {/* Today's Change: Empty until a prior snapshot exists. Show "—" instead of ₹0.00 */}
                   <span id="today-change-display" className="text-muted">
                     Today{' '}
-                    {snapshots.length < 2 || dailyChangeAmount == null || dailyChangePct == null ? (
+                    {dailyChangeAmount == null || dailyChangePct == null ? (
                       <span className="tabular-nums font-normal text-muted">—</span>
                     ) : (
                       <span className="tabular-nums">

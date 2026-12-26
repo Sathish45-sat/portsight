@@ -1,8 +1,8 @@
 # PortSight — V2 Implementation Guide (v1.1 and v1.2)
 
-**Document Version:** 0.3
-**Status:** Feature A SHIPPED on `feature/csv-import` (V3 & V4); Feature B+ PLANNED.
-**Companion to:** `01_Project_Plan.md`, `02_System_Design.md`, `03_Implementation.md`, `04_Testing_Deployment.md`, `06_Feature_A_CSV_Import_Design.md`
+**Document Version:** 0.4
+**Status:** v1.1 Features A & B SHIPPED on `feature/price-sync` (`V1`–`V5`); v1.2+ PLANNED.
+**Companion to:** `01_Project_Plan.md`, `02_System_Design.md`, `03_Implementation.md`, `04_Testing_Deployment.md`, `06_Feature_A_CSV_Import_Design.md`, `07_Feature_B_Price_Sync_Design.md`
 
 **Rule for this document:** it is a living plan. When a feature ships, rewrite its section in past tense to describe what was actually built. If a feature is dropped, delete its section. Never leave a planned feature sitting here as if it exists.
 
@@ -87,81 +87,44 @@ Every mode runs a stateless dry-run preview showing summary counts (`total`, `ne
 
 ---
 
-## 5. Feature B — Automatic Price Sync
+## 5. Feature B — Automatic Price Sync (Built on `feature/price-sync`)
 
-### 5.1 Data sources (verify availability and terms again before building)
+### 5.1 Data sources implemented
 
-| Asset type | Planned source | Update frequency |
+| Asset type | Source implemented | Notes |
 |---|---|---|
-| Mutual funds | A community API built on AMFI data, with AMFI's own published NAV file as a fallback | Once per day |
-| Stocks | An unofficial Yahoo Finance-based provider for NSE and BSE symbols | Delayed, best-effort |
-| Anything else | Manual (existing `ManualPriceProvider`) | When the user edits it |
+| Mutual funds | **Official AMFI `NAVAll.txt`** (`AmfiMutualFundPriceProvider`) | Downloaded once per run/TTL cache; parses scheme code, ISIN, plan (`Direct`/`Regular`), option (`Growth`/`IDCW`), NAV, and source NAV date while skipping headers, blanks, and `N.A.` rows |
+| Stocks | **Yahoo Finance Chart API** (`YahooFinanceStockPriceProvider`) | Delayed, best-effort unofficial source for linked `.NS`/`.BO` tickers; validates `INR` currency and positive price, enforces per-run batch cap + request delay, and supports `PRICE_SYNC_STOCKS_ENABLED` kill switch |
+| Unlinked / Override | Manual (`AssetService` / `MANUAL` mode) | All newly created or imported assets default to `MANUAL`; manual edits automatically reset `priceMode = MANUAL` |
 
-These are third-party sources and may change, throttle or disappear. Every source sits behind the `PriceProvider` interface so it can be replaced without touching the Analytics Engine. State clearly in the README that the stock source is unofficial and intended for demo-scale use.
+### 5.2 Schema changes (`V5__add_price_sync_support.sql`)
 
-### 5.2 Schema changes (new Flyway migration)
+- `assets.provider_symbol` (`VARCHAR(32)`, nullable): linked AMFI scheme code / ISIN or `.NS`/`.BO` ticker. No `<symbol>.NS` guessing is performed automatically.
+- `assets.price_source` (`MANUAL`, `MUTUAL_FUND_API`, `STOCK_API`)
+- `assets.price_updated_at` (`TIMESTAMP`): quote market time / AMFI NAV date from the upstream source (or manual save time in IST)
+- `assets.price_mode` (`AUTO` or `MANUAL`, defaulting to `MANUAL`)
 
-- `assets.provider_symbol`: the identifier the source understands (an AMFI scheme code for funds, an exchange-suffixed symbol for stocks)
-- `assets.price_source`: `MANUAL`, `MUTUAL_FUND_API`, or `STOCK_API`
-- `assets.price_updated_at`: when the price was last refreshed
-- `assets.price_mode`: `AUTO` or `MANUAL`, so a price the user typed is not silently overwritten by sync
+### 5.3 Backend design & safeguards
 
-### 5.3 Provider redesign
+- **Fetch-only `PriceProvider` interface:** `supports(AssetType)` and `fetchQuotes(List<String> providerSymbols)` return `Map<String, PriceQuote>` without writing to the DB.
+- **Deduplication & targeted price-only `UPDATE`:** `PriceSyncService` deduplicates `provider_symbol` across all users' `AUTO` assets, fetches quotes outside any DB transaction, and applies targeted updates in `PriceSyncWriter` / `AssetRepository` (`UPDATE Asset ... WHERE assetType = ... AND UPPER(providerSymbol) = UPPER(...) AND priceMode = AUTO`). Concurrent `BUY`/`SELL` transactions never hit `@Version` collisions against background sync.
+- **IST Scheduling, async catch-up & snapshot alignment:**
+  - `PriceSyncScheduler` runs `@Async` single-flight startup catch-up (`AtomicBoolean` lock) on `ApplicationReadyEvent` and IST `@Scheduled(..., zone = "Asia/Kolkata")` syncs (stocks Mon–Fri 09:15–15:45 + 16:00; mutual funds 22:00 + 23:30 retry).
+  - `PortfolioSnapshotJob` runs at `00:15 IST` (`zone = "Asia/Kolkata"`) using the injected `Clock`, and `DashboardAggregatorService` compares against `findTopByPortfolioIdAndSnapshotDateBeforeOrderBySnapshotDateDesc(portfolioId, todayIst)` so Daily Change keeps working when a free-tier host sleeps overnight.
+- **Failure handling & rate limiting:** One failing symbol never aborts a batch, failed updates keep old prices unchanged, staleness uses source dates (`4` days for stocks, `3` days for mutual funds, never stale for `MANUAL`), and `POST /api/assets/{id}/price/refresh` is protected by `RefreshRateLimiter` (`429`) and returns `503` if upstream is unavailable.
 
-- Today's `PriceProvider` interface (`getCurrentPrice(assetId)` and `updatePrice(assetId, newPrice)`) both reads and writes `Asset.currentPrice` directly, and `AssetService.updatePrice` currently calls `priceProvider.updatePrice` alongside setting `asset.setCurrentPrice`. Redesign `PriceProvider` to be read/fetch-only returning a quote (`price`, `asOf`, `source`), allowed to fail, and update `AssetService.updatePrice` accordingly.
-- Prefer a batch method (`fetchQuotes(List<Asset>)`) so one sync run makes few external calls.
-- Implementations: existing manual provider, a mutual fund provider, a stock provider. A sync service chooses the provider by asset type.
-- Inject a `Clock` instead of calling `now()` directly, so schedule and staleness logic can be tested with a fixed time.
+### 5.4 API & Frontend
 
-### 5.4 Scheduled sync
+- Added `GET /api/prices/search`, `PUT /api/assets/{id}/provider-symbol`, `POST /api/assets/{id}/price/refresh`, and `PUT /api/assets/{id}/price-mode`; `AssetResponse` includes `providerSymbol`, `priceSource`, `priceUpdatedAt`, `priceMode`, and computed `stale`.
+- Built `LinkPriceModal.jsx` (explicit confirmation showing matched name, plan/option, price, and as-of date), `PortfolioDetail.jsx` (`AUTO` `as of` / `Stale` badges vs `Set manually on`, Refresh & mode toggles), and visibility-aware `45s` `Dashboard.jsx` polling (`useDashboard.js`).
 
-- Runs in IST (set `zone = "Asia/Kolkata"` explicitly on every `@Scheduled` annotation).
-- Update existing `PortfolioSnapshotJob.generateDailySnapshots()` to also specify `zone = "Asia/Kolkata"` and derive the closed date via `LocalDate.now(clock).minusDays(1)`, avoiding UTC vs. IST date drift on Render.
-- Stocks: weekdays during market hours at a modest interval, plus one run after the close. Skipping weekends and exchange holidays is normal, not an error.
-- Mutual funds: once in the evening, with a retry later, since NAV publish times vary.
-- On startup, if prices are stale, run a catch-up sync. Free hosting may put the service to sleep, so jobs must tolerate missed runs.
-- The nightly snapshot job must run after the last sync of the day.
+### 5.5 Tests & status
 
-### 5.5 Failure handling
-
-- Short timeouts and a small number of retries with backoff.
-- One failing symbol must not fail the whole batch. Log per asset.
-- On failure keep the last known price and let it become stale; never write 0 or null.
-- An asset is shown as stale once its `price_updated_at` is older than a chosen threshold.
-- **Rule:** normal user requests never call an external price source. They read stored prices. The only exception is the explicit refresh endpoint below, which is rate-limited per user.
-
-### 5.6 API changes
-
-| Method | Endpoint | Description |
-|---|---|---|
-| GET | `/api/prices/search?q=` | Find a mutual fund's scheme code by name |
-| POST | `/api/assets/{id}/price/refresh` | Manual "refresh now", rate-limited |
-| PUT | `/api/assets/{id}/price-mode` | Switch an asset between `AUTO` and `MANUAL` |
-
-Asset responses gain `priceSource`, `priceUpdatedAt` and a `stale` flag. Saving a provider symbol should fetch once to confirm it actually resolves.
-
-### 5.7 Frontend
-
-- Show "as of `<time>`" next to prices and a stale badge when applicable.
-- Refresh button on each asset, with a clear message if the source is unavailable.
-- Setting a price by hand switches that asset to `MANUAL`, and the UI says so.
-- Dashboard refetches every 30 to 60 seconds while the tab is open (pause when `document.visibilityState === 'hidden'` and clean up timers on unmount). No WebSockets.
-
-### 5.8 Tests
-
-- Provider tests use saved sample responses. Tests never call the real network.
-- A failing symbol does not stop the others in the batch.
-- A failed fetch keeps the old price and eventually marks it stale.
-- `MANUAL` assets are not overwritten by sync.
-- Schedule logic with a fixed `Clock`: weekday vs weekend, inside vs outside market hours, and `PortfolioSnapshotJob` IST date boundary.
-- Analytics after a price change match a hand calculation.
-
-### 5.9 Exit checklist
-
-- [ ] A real fund and a real stock sync end to end on the deployed site
-- [ ] Turning off the network source leaves the app working with stale labels, not errors
-- [ ] README states the data sources, their limits, and that stock data is unofficial and delayed
-- [ ] Deployment doc describes how jobs behave on a sleeping free-tier instance
+- Verified offline across `AmfiMutualFundPriceProviderTest`, `YahooFinanceStockPriceProviderTest`, `PriceSyncIntegrationTest` (deduplication, `MANUAL`/failure isolation, concurrent `TransactionService` + sync `@Version` safety, 4d/3d `Clock` staleness), `DashboardAggregatorServiceTest`, `PortfolioSnapshotJobIntegrationTest`, and `PriceControllerIntegrationTest` (`MockMvc` search, link, `503` outage preservation, `429` rate limiting, `404` cross-user isolation).
+- [x] AMFI `NAVAll.txt` & Yahoo Finance parsing implemented behind `PriceProvider` with saved offline test fixtures
+- [x] Targeted `UPDATE` prevents `@Version` collisions during concurrent transactions
+- [x] Unlinked assets remain `MANUAL` until explicitly linked & confirmed in UI
+- [ ] Smoke-test Yahoo Finance sync behavior from Render free-tier host once PR merges to `main` (use `PRICE_SYNC_STOCKS_ENABLED=false` if Render IP is throttled)
 
 ---
 
