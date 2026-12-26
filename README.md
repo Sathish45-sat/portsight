@@ -51,8 +51,10 @@ graph TD
    - `quantityHeld` and `avgBuyPrice` are cached on `Asset` and updated transactionally on `BUY`/`SELL` transactions for $O(1)$ dashboard reads without scanning the full ledger on every request.
 3. **Append-Only Transactions (V1):**
    - Transactions are immutable once recorded to preserve historical cost-basis consistency and prevent retroactive realized-profit drift.
-4. **`PriceProvider` Abstraction:**
-   - Asset price updates route through `PriceProvider` (`ManualPriceProvider` in V1), keeping market data ingestion decoupled from services and analytics so live market feeds can plug in cleanly in V2.
+4. **`PriceProvider` Abstraction & Price Sync:**
+   - Asset price sync sits behind a fetch-only `PriceProvider` interface (`AmfiMutualFundPriceProvider` using official AMFI `NAVAll.txt`, and `YahooFinanceStockPriceProvider` for `.NS`/`.BO` INR equities) paired with a targeted price-only `UPDATE` so background sync never collides with `@Version` locks on concurrent trades.
+   - New assets default to `MANUAL` until the user explicitly links a verified scheme/ticker; synced `AUTO` prices display source `as-of` dates (4-day stock / 3-day fund staleness thresholds), while manual price updates automatically revert the asset to `MANUAL`.
+   - **Data Source Caveat:** Mutual fund NAVs come from official daily AMFI `NAVAll.txt`; stock quotes use an **unofficial, delayed (~15 min), best-effort** Yahoo Finance endpoint intended for demo-scale use (toggleable off via `PRICE_SYNC_STOCKS_ENABLED=false`).
 5. **Optimistic Locking (`@Version`):**
    - `@Version` concurrency control on `Asset` prevents oversell race conditions during simultaneous `SELL` submissions.
 6. **Token Storage (JWT in `localStorage` vs. `httpOnly` Cookies):**
@@ -93,7 +95,11 @@ Interactive docs are available at [`/swagger-ui.html`](https://portsight-backend
 | Asset | `GET /api/portfolios/{portfolioId}/assets` | List assets in a portfolio |
 | Asset | `POST /api/portfolios/{portfolioId}/assets` | Add a `STOCK` or `MUTUAL_FUND` asset |
 | Asset | `GET /api/assets/{id}` | Get asset details |
-| Asset | `PUT /api/assets/{id}/price` | Update current price via `PriceProvider` |
+| Asset | `PUT /api/assets/{id}/price` | Manually set current price (switches asset to `MANUAL`) |
+| Asset | `PUT /api/assets/{id}/provider-symbol` | Verify & link AMFI scheme code or `.NS`/`.BO` ticker (`AUTO` sync) |
+| Asset | `POST /api/assets/{id}/price/refresh` | Manually refresh linked quote (rate-limited) |
+| Asset | `PUT /api/assets/{id}/price-mode` | Switch asset pricing mode between `AUTO` and `MANUAL` |
+| Price Search | `GET /api/prices/search?q=&assetType=` | Search AMFI mutual fund schemes or verify NSE/BSE tickers |
 | Asset | `DELETE /api/assets/{id}` | Delete asset (cascades child transactions) |
 | Transaction | `GET /api/assets/{assetId}/transactions` | List asset transaction history |
 | Transaction | `POST /api/assets/{assetId}/transactions` | Record a `BUY` or `SELL` transaction |
@@ -123,7 +129,7 @@ Interactive docs are available at [`/swagger-ui.html`](https://portsight-backend
 │   │   ├── security/                      # JWT authentication & filters
 │   │   └── service/                       # Orchestration & business logic
 │   ├── src/main/resources/
-│   │   ├── db/migration/                  # Flyway SQL migrations (V1–V4)
+│   │   ├── db/migration/                  # Flyway SQL migrations (V1–V5)
 │   │   └── application.yml
 │   └── src/test/                          # Unit, MockMvc ownership, concurrency & snapshot tests
 ├── frontend/                              # Vite + React Application (Port 5173)
@@ -163,7 +169,7 @@ JWT_SECRET=your_base64_encoded_256bit_or_longer_secret
 CORS_ALLOWED_ORIGINS=http://localhost:5173,http://127.0.0.1:5173
 ```
 
-Run the backend (Flyway applies `V1`–`V4` automatically):
+Run the backend (Flyway applies `V1`–`V5` automatically):
 ```bash
 cd backend
 ./mvnw spring-boot:run

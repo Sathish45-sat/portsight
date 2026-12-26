@@ -1,6 +1,8 @@
 package com.portsight.price;
 
 import com.portsight.entity.AssetType;
+import com.portsight.entity.PriceMode;
+import com.portsight.entity.PriceSource;
 import com.portsight.repository.AssetRepository;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
@@ -37,5 +39,31 @@ public class PriceSyncWriter {
             );
         }
         return updatedAssets;
+    }
+
+    @Transactional
+    public void linkAndSyncAsset(Long assetId, String providerSymbol, PriceQuote quote) {
+        assetRepository.linkAndUpdatePrice(
+                assetId,
+                providerSymbol,
+                quote.price(),
+                quote.source(),
+                quote.asOf()
+        );
+    }
+
+    @Transactional
+    public void applyManualRefresh(Long assetId, PriceQuote quote) {
+        assetRepository.updateManualRefreshPriceById(
+                assetId,
+                quote.price(),
+                quote.source(),
+                quote.asOf()
+        );
+    }
+
+    @Transactional
+    public void updatePriceMode(Long assetId, PriceMode mode, PriceSource source) {
+        assetRepository.updatePriceModeById(assetId, mode, source);
     }
 }

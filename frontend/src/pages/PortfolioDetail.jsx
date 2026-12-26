@@ -2,12 +2,14 @@ import { useState, useEffect, useCallback, Fragment } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import Navbar from '../components/Navbar';
 import AssetForm from '../components/asset/AssetForm';
+import LinkPriceModal from '../components/asset/LinkPriceModal';
 import TransactionForm from '../components/transaction/TransactionForm';
 import TransactionHistory from '../components/transaction/TransactionHistory';
 import useAssets from '../hooks/useAssets';
 import portfolioApi from '../api/portfolioApi';
 import {
   formatCurrency,
+  formatDate,
   formatQuantity,
 } from '../utils/formatters';
 
@@ -18,7 +20,7 @@ export const PortfolioDetail = () => {
   // Portfolio metadata
   const [portfolio, setPortfolio] = useState(null);
   const [portfolioLoading, setPortfolioLoading] = useState(true);
-  const [portfolioError, setPortfolioError] = useState(null);
+  const [_portfolioError, setPortfolioError] = useState(null);
 
   // Assets and transactions hook
   const {
@@ -28,6 +30,9 @@ export const PortfolioDetail = () => {
     fetchAssets,
     createAsset,
     updatePrice,
+    linkProviderSymbol,
+    refreshPrice,
+    updatePriceMode,
     removeAsset,
     transactionsByAsset,
     fetchTransactions,
@@ -36,6 +41,7 @@ export const PortfolioDetail = () => {
 
   // Modals state
   const [isAddAssetModalOpen, setIsAddAssetModalOpen] = useState(false);
+  const [linkingAsset, setLinkingAsset] = useState(null);
   const [transactingAsset, setTransactingAsset] = useState(null);
   const [deletingAsset, setDeletingAsset] = useState(null);
   const [isDeleting, setIsDeleting] = useState(false);
@@ -44,13 +50,16 @@ export const PortfolioDetail = () => {
   // Expandable transaction history state: set of expanded asset IDs
   const [expandedAssetIds, setExpandedAssetIds] = useState(new Set());
 
-  // Inline price update state
+  // Inline price editing state
   const [editingPriceAssetId, setEditingPriceAssetId] = useState(null);
   const [editingPriceValue, setEditingPriceValue] = useState('');
   const [priceUpdating, setPriceUpdating] = useState(false);
   const [priceUpdateError, setPriceUpdateError] = useState('');
 
-  // Fetch portfolio details for header
+  // Per-asset price refresh & mode feedback
+  const [refreshingAssetId, setRefreshingAssetId] = useState(null);
+  const [syncNotice, setSyncNotice] = useState(null);
+
   const loadPortfolio = useCallback(async () => {
     if (!portfolioId) return;
     setPortfolioLoading(true);
@@ -73,14 +82,12 @@ export const PortfolioDetail = () => {
     loadPortfolio();
   }, [loadPortfolio]);
 
-  // Total portfolio value computed purely on client for display
   const totalValue = assets.reduce((sum, asset) => {
     const qty = Number(asset.quantityHeld || 0);
     const price = Number(asset.currentPrice || 0);
     return sum + qty * price;
   }, 0);
 
-  // Toggle History expansion: on expand, fetch transactions for that asset on-demand
   const toggleHistory = (assetId) => {
     setExpandedAssetIds((prev) => {
       const next = new Set(prev);
@@ -88,17 +95,19 @@ export const PortfolioDetail = () => {
         next.delete(assetId);
       } else {
         next.add(assetId);
-        // Requirement: Fetch transactions per asset only when user expands that asset's history
         fetchTransactions(assetId);
       }
       return next;
     });
   };
 
-  // Start inline price editing
   const startEditingPrice = (asset) => {
     setEditingPriceAssetId(asset.id);
-    setEditingPriceValue(asset.currentPrice !== null && asset.currentPrice !== undefined ? String(asset.currentPrice) : '');
+    setEditingPriceValue(
+      asset.currentPrice !== null && asset.currentPrice !== undefined
+        ? String(asset.currentPrice)
+        : ''
+    );
     setPriceUpdateError('');
   };
 
@@ -117,21 +126,62 @@ export const PortfolioDetail = () => {
 
     setPriceUpdating(true);
     setPriceUpdateError('');
+    setSyncNotice(null);
     try {
       await updatePrice(assetId, numPrice);
       setEditingPriceAssetId(null);
+      setSyncNotice({
+        type: 'info',
+        message: 'Manual price saved. Asset switched to MANUAL pricing mode.',
+      });
     } catch (err) {
       const message =
-        err.response?.data?.message ||
-        err.message ||
-        'Failed to update price.';
+        err.response?.data?.message || err.message || 'Failed to update price.';
       setPriceUpdateError(message);
     } finally {
       setPriceUpdating(false);
     }
   };
 
-  // Delete asset handler
+  const handleRefreshAssetPrice = async (asset) => {
+    setRefreshingAssetId(asset.id);
+    setSyncNotice(null);
+    try {
+      const updated = await refreshPrice(asset.id);
+      setSyncNotice({
+        type: 'info',
+        message: `Refreshed ${asset.symbol}: ${formatCurrency(updated.currentPrice)} (as of ${formatDate(updated.priceUpdatedAt)}).`,
+      });
+    } catch (err) {
+      const message =
+        err.response?.data?.message ||
+        err.message ||
+        'Price source unavailable; keeping last known price.';
+      setSyncNotice({ type: 'error', message });
+    } finally {
+      setRefreshingAssetId(null);
+    }
+  };
+
+  const handleTogglePriceMode = async (asset) => {
+    const targetMode = asset.priceMode === 'AUTO' ? 'MANUAL' : 'AUTO';
+    setRefreshingAssetId(asset.id);
+    setSyncNotice(null);
+    try {
+      await updatePriceMode(asset.id, targetMode);
+      setSyncNotice({
+        type: 'info',
+        message: `${asset.symbol} switched to ${targetMode} price mode.`,
+      });
+    } catch (err) {
+      const message =
+        err.response?.data?.message || err.message || 'Could not update price mode.';
+      setSyncNotice({ type: 'error', message });
+    } finally {
+      setRefreshingAssetId(null);
+    }
+  };
+
   const handleDeleteAssetConfirm = async () => {
     if (!deletingAsset) return;
     setIsDeleting(true);
@@ -141,9 +191,7 @@ export const PortfolioDetail = () => {
       setDeletingAsset(null);
     } catch (err) {
       const message =
-        err.response?.data?.message ||
-        err.message ||
-        'Failed to delete asset.';
+        err.response?.data?.message || err.message || 'Failed to delete asset.';
       setDeleteError(message);
     } finally {
       setIsDeleting(false);
@@ -216,9 +264,29 @@ export const PortfolioDetail = () => {
             {formatCurrency(totalValue)}
           </span>
           <p className="text-xs text-muted mt-1">
-            Computed from active holdings and current prices
+            Computed from active holdings and latest stored prices
           </p>
         </section>
+
+        {syncNotice && (
+          <div
+            role="status"
+            className={`mb-5 p-3 border rounded-sm text-xs flex items-center justify-between gap-3 ${
+              syncNotice.type === 'error'
+                ? 'border-loss/40 bg-loss/5 text-loss'
+                : 'border-rule bg-canvas text-ink'
+            }`}
+          >
+            <span>{syncNotice.message}</span>
+            <button
+              type="button"
+              onClick={() => setSyncNotice(null)}
+              className="text-muted hover:text-ink cursor-pointer"
+            >
+              ✕
+            </button>
+          </div>
+        )}
 
         {/* Assets Section */}
         <section>
@@ -231,14 +299,12 @@ export const PortfolioDetail = () => {
             </span>
           </div>
 
-          {/* Loading state */}
           {assetsLoading && (
             <div id="assets-loading" className="p-12 border border-rule text-center">
               <p className="text-sm text-muted">Loading assets...</p>
             </div>
           )}
 
-          {/* Error state */}
           {!assetsLoading && assetsError && (
             <div id="assets-error" className="p-8 border border-loss/40 text-center space-y-3">
               <p className="text-sm text-loss">{assetsError}</p>
@@ -252,7 +318,6 @@ export const PortfolioDetail = () => {
             </div>
           )}
 
-          {/* Empty state: exactly matching user requirement */}
           {!assetsLoading && !assetsError && assets.length === 0 && (
             <div id="assets-empty" className="p-12 border border-rule text-center space-y-3">
               <p className="text-sm text-muted">
@@ -268,7 +333,6 @@ export const PortfolioDetail = () => {
             </div>
           )}
 
-          {/* Assets Table */}
           {!assetsLoading && !assetsError && assets.length > 0 && (
             <div className="overflow-x-auto border border-rule">
               <table className="w-full text-left text-sm border-collapse rounded-none">
@@ -288,10 +352,12 @@ export const PortfolioDetail = () => {
                   {assets.map((asset) => {
                     const isEditingPrice = editingPriceAssetId === asset.id;
                     const isExpanded = expandedAssetIds.has(asset.id);
+                    const isRefreshing = refreshingAssetId === asset.id;
                     const qtyHeld = Number(asset.quantityHeld || 0);
                     const currentPrice = Number(asset.currentPrice || 0);
                     const avgCost = Number(asset.avgBuyPrice || 0);
                     const computedValue = qtyHeld * currentPrice;
+                    const isAuto = asset.priceMode === 'AUTO';
 
                     return (
                       <Fragment key={asset.id}>
@@ -299,34 +365,34 @@ export const PortfolioDetail = () => {
                           id={`asset-row-${asset.id}`}
                           className="hover:bg-slate-50 transition-colors"
                         >
-                          {/* Symbol */}
                           <td className="py-3 px-3 font-semibold uppercase text-ink">
-                            {asset.symbol}
+                            <div>{asset.symbol}</div>
+                            {asset.providerSymbol && (
+                              <span className="text-[10px] font-mono font-normal text-muted block normal-case">
+                                {asset.providerSymbol}
+                              </span>
+                            )}
                           </td>
 
-                          {/* Name */}
                           <td className="py-3 px-3 text-muted text-xs max-w-[200px] truncate" title={asset.name}>
                             {asset.name}
                           </td>
 
-                          {/* Type */}
                           <td className="py-3 px-3 text-xs text-muted whitespace-nowrap">
                             <span className="inline-block px-1.5 py-0.5 rounded-xs border border-rule bg-slate-50 text-[11px]">
                               {formatAssetType(asset.assetType)}
                             </span>
                           </td>
 
-                          {/* Qty */}
                           <td className="py-3 px-3 text-right tabular-nums text-xs">
                             {formatQuantity(asset.quantityHeld)}
                           </td>
 
-                          {/* Avg cost */}
                           <td className="py-3 px-3 text-right tabular-nums text-xs">
                             {formatCurrency(avgCost)}
                           </td>
 
-                          {/* Price: Inline Edit or Display */}
+                          {/* Price + Mode + As-Of / Stale Status */}
                           <td className="py-3 px-3 text-right tabular-nums text-xs">
                             {isEditingPrice ? (
                               <div className="flex flex-col items-end gap-1">
@@ -369,6 +435,9 @@ export const PortfolioDetail = () => {
                                     ✕
                                   </button>
                                 </div>
+                                <span className="text-[10px] text-muted">
+                                  Saves in MANUAL mode
+                                </span>
                                 {priceUpdateError && (
                                   <span className="text-[10px] text-loss">
                                     {priceUpdateError}
@@ -376,18 +445,77 @@ export const PortfolioDetail = () => {
                                 )}
                               </div>
                             ) : (
-                              <span>{formatCurrency(currentPrice)}</span>
+                              <div className="space-y-0.5">
+                                <div className="flex items-center justify-end gap-1.5">
+                                  <span className="font-medium text-ink">
+                                    {formatCurrency(currentPrice)}
+                                  </span>
+                                  {isAuto && asset.stale && (
+                                    <span
+                                      id={`stale-badge-${asset.id}`}
+                                      className="inline-block px-1 py-0.2 rounded-xs border border-loss/40 bg-loss/5 text-[10px] font-medium text-loss"
+                                    >
+                                      Stale
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="text-[10px] text-muted whitespace-nowrap">
+                                  {isAuto ? (
+                                    <>
+                                      <span className="text-gain font-medium">AUTO</span>
+                                      {asset.priceUpdatedAt
+                                        ? ` · as of ${formatDate(asset.priceUpdatedAt)}`
+                                        : ' · pending sync'}
+                                    </>
+                                  ) : asset.priceUpdatedAt ? (
+                                    `Set manually on ${formatDate(asset.priceUpdatedAt)}`
+                                  ) : (
+                                    'MANUAL'
+                                  )}
+                                </div>
+                              </div>
                             )}
                           </td>
 
-                          {/* Value: quantityHeld × currentPrice */}
                           <td className="py-3 px-3 text-right tabular-nums text-xs font-medium">
                             {formatCurrency(computedValue)}
                           </td>
 
-                          {/* Row Actions */}
                           <td className="py-3 px-3 text-right whitespace-nowrap">
-                            <div className="flex items-center justify-end gap-2.5 text-xs">
+                            <div className="flex items-center justify-end gap-2 text-xs">
+                              {asset.providerSymbol && (
+                                <>
+                                  <button
+                                    type="button"
+                                    id={`refresh-price-btn-${asset.id}`}
+                                    onClick={() => handleRefreshAssetPrice(asset)}
+                                    disabled={isRefreshing}
+                                    title="Refresh quote from source"
+                                    className="text-accent hover:underline cursor-pointer disabled:opacity-50"
+                                  >
+                                    {isRefreshing ? 'Syncing...' : 'Refresh'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    id={`toggle-mode-btn-${asset.id}`}
+                                    onClick={() => handleTogglePriceMode(asset)}
+                                    disabled={isRefreshing}
+                                    className="text-muted hover:text-ink cursor-pointer disabled:opacity-50"
+                                  >
+                                    {isAuto ? 'Manual' : 'Auto'}
+                                  </button>
+                                </>
+                              )}
+
+                              <button
+                                type="button"
+                                id={`link-price-btn-${asset.id}`}
+                                onClick={() => setLinkingAsset(asset)}
+                                className="text-accent hover:underline cursor-pointer"
+                              >
+                                {asset.providerSymbol ? 'Relink' : 'Link price'}
+                              </button>
+
                               {!isEditingPrice && (
                                 <button
                                   type="button"
@@ -395,7 +523,7 @@ export const PortfolioDetail = () => {
                                   onClick={() => startEditingPrice(asset)}
                                   className="text-accent hover:underline cursor-pointer"
                                 >
-                                  Update price
+                                  Edit price
                                 </button>
                               )}
 
@@ -405,7 +533,7 @@ export const PortfolioDetail = () => {
                                 onClick={() => setTransactingAsset(asset)}
                                 className="text-accent hover:underline font-medium cursor-pointer"
                               >
-                                Add transaction
+                                + Tx
                               </button>
 
                               <button
@@ -434,7 +562,6 @@ export const PortfolioDetail = () => {
                           </td>
                         </tr>
 
-                        {/* Expanded Transaction History Row */}
                         {isExpanded && (
                           <tr id={`asset-history-row-${asset.id}`}>
                             <td colSpan={8} className="p-0">
@@ -490,6 +617,21 @@ export const PortfolioDetail = () => {
         </div>
       )}
 
+      {/* Link Price Feed Confirmation Modal */}
+      {linkingAsset && (
+        <LinkPriceModal
+          asset={linkingAsset}
+          onConfirmLink={async (assetId, providerSymbol) => {
+            const updated = await linkProviderSymbol(assetId, providerSymbol);
+            setSyncNotice({
+              type: 'info',
+              message: `Linked ${linkingAsset.symbol} to ${updated.providerSymbol} (${formatCurrency(updated.currentPrice)} as of ${formatDate(updated.priceUpdatedAt)}).`,
+            });
+          }}
+          onClose={() => setLinkingAsset(null)}
+        />
+      )}
+
       {/* Add Transaction Modal */}
       {transactingAsset && (
         <div
@@ -516,7 +658,6 @@ export const PortfolioDetail = () => {
               asset={transactingAsset}
               onSubmit={async (data) => {
                 await recordTransaction(transactingAsset.id, data);
-                // Also ensure history is opened so the user sees the updated transaction ledger
                 setExpandedAssetIds((prev) => new Set([...prev, transactingAsset.id]));
                 setTransactingAsset(null);
               }}
